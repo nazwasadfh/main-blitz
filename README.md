@@ -1,5 +1,5 @@
 
-# BlitzArt Linux
+# BlitzArt
 ![BlitzArt Linux](blitzart-poster.png)
 An [Artix](https://artixlinux.org) (dinit) based distribution with a rollback-friendly btrfs layout.
 
