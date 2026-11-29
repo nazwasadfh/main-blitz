@@ -13,6 +13,7 @@ NEW[PIN_OMZ]=$(head_of "$(url_of OMZ_URL)")
 NEW[PIN_SDDM]=$(head_of "$(url_of SDDM_URL)")
 NEW[PIN_II]=$(head_of "$(url_of II_URL)")
 NEW[PIN_E4]=$(head_of "$(url_of E4_URL)")
+NEW[PIN_LAZYVIM]=$(head_of "$(url_of LAZYVIM_URL)")
 repo=$(url_of CURSOR_REPO)
 tag=$(git ls-remote --tags --refs "$repo" 'v*' | awk '{ sub("refs/tags/", "", $2); print $2 }' | sort -V | tail -1)
 NEW[PIN_BIBATA_TAG]=$tag
@@ -27,7 +28,7 @@ NEW[PIN_GF_PATRICK_SHA256]=$(gf ofl/patrickhand/PatrickHand-Regular.ttf)
 NEW[PIN_GF_PATRICK_OFL_SHA256]=$(gf ofl/patrickhand/OFL.txt)
 NEW[PIN_GF_GSFLEX_SHA256]=$(gf 'ofl/googlesansflex/GoogleSansFlex%5BROND,opsz,slnt,wdth,wght%5D.ttf')
 NEW[PIN_GF_GSFLEX_OFL_SHA256]=$(gf ofl/googlesansflex/OFL.txt)
-for k in PIN_OMZ PIN_SDDM PIN_II PIN_E4 PIN_BIBATA_TAG PIN_BIBATA_SHA256 PIN_GFONTS PIN_GF_PATRICK_SHA256 PIN_GF_PATRICK_OFL_SHA256 PIN_GF_GSFLEX_SHA256 PIN_GF_GSFLEX_OFL_SHA256; do
+for k in PIN_OMZ PIN_SDDM PIN_II PIN_E4 PIN_LAZYVIM PIN_BIBATA_TAG PIN_BIBATA_SHA256 PIN_GFONTS PIN_GF_PATRICK_SHA256 PIN_GF_PATRICK_OFL_SHA256 PIN_GF_GSFLEX_SHA256 PIN_GF_GSFLEX_OFL_SHA256; do
   old=$(sed -n "s/^$k=\"\(.*\)\"/\1/p" "$F")
   [[ -n ${NEW[$k]} ]] || { echo "no value for $k" >&2; exit 1; }
   if [[ $old == "${NEW[$k]}" ]]; then printf '= %-18s unchanged\n' "$k"

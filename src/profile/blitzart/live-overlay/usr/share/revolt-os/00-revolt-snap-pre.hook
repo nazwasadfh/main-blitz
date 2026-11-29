@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Creating pre-transaction snapshot (snapper)...
+When = PreTransaction
+# no Depends=: on a build host this hook also fires for pacman --root/pacstrap targets (HookDir is not prefixed
+# with the root), where snapper is missing - then it does nothing instead of failing the transaction
+Exec = /bin/sh -c 'command -v snapper >/dev/null && [ -x /usr/local/bin/revolt-snap ] || exit 0; exec /usr/local/bin/revolt-snap pre'

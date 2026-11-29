@@ -1,31 +1,34 @@
 #!/usr/bin/env bash
-# build-iso - one-file builder for BlitzArt Linux (Artix + dinit, btrfs/snapper/grub-btrfs)
+# build-iso - one-file builder for Revolt (Artix + dinit, btrfs/snapper/grub-btrfs)
 #
 # On an Artix machine with artools-iso installed:
-#       ./build-iso            # -> BlitzArt live ISO (installs fully offline)
+#       ./build-iso            # -> Revolt live ISO (installs fully offline)
 #
-# This single file carries the whole ISO profile, the installer (blitzinstall) and `blitz`. At build time it
+# This single file carries the whole ISO profile, the installer (revolt-install) and `revolt`. At build time it
 #   - fetches the dots (nazwasadfh/dots), oh-my-zsh, sddm-slice, illogical-impulse, end4-pC, cursor theme, fonts
 #   - builds what only exists as source (illogical-impulse's meta packages, quickshell, microtex, AUR dependencies,
 #     the Hyprland plugins, a Python 3.12 + wheels for ii's venv) in a CLEAN CHROOT as an unprivileged user
-#   - signs those packages with a BlitzArt key generated on this machine
+#   - signs those packages with a Revolt key generated on this machine
 #   - caches every package the installer can install (artix, arch, chaotic-aur, blackarch keyrings, the built
 #     ones) with all dependencies in an offline repo, verified against their own keyrings
-# so blitzinstall needs no network at all. With network it can still update to the newest packages at the end.
+# so revolt-install needs no network at all. With network it can still update to the newest packages at the end.
 set -euo pipefail
 
 readonly PROFILE=blitzart
 readonly INIT=dinit
-readonly DOTS_URL="${BLITZART_DOTS_URL:-https://github.com/nazwasadfh/dots}"
-readonly DOTS_DIR="${BLITZART_DOTS_DIR:-/tmp/blitzart-dots}"
+readonly DOTS_URL="${REVOLT_DOTS_URL:-https://github.com/nazwasadfh/dots}"
+readonly DOTS_DIR="${REVOLT_DOTS_DIR:-/tmp/revolt-dots}"
 readonly OMZ_URL="https://github.com/ohmyzsh/ohmyzsh"
-readonly OMZ_DIR="/tmp/blitzart-omz"
+readonly OMZ_DIR="/tmp/revolt-omz"
 readonly SDDM_URL="https://github.com/EricKotato/sddm-slice"
-readonly SDDM_DIR="/tmp/blitzart-sddm-slice"
+readonly SDDM_DIR="/tmp/revolt-sddm-slice"
 readonly II_URL="https://github.com/end-4/dots-hyprland"
-readonly II_DIR="/tmp/blitzart-dots-hyprland"
+readonly II_DIR="/tmp/revolt-dots-hyprland"
 readonly E4_URL="https://github.com/pctrade/end4-pC"
-readonly E4_DIR="/tmp/blitzart-end4-pc"
+readonly E4_DIR="/tmp/revolt-end4-pc"
+# LazyVim starter: the dots' install.sh puts it in ~/.config/nvim
+readonly LAZYVIM_URL="https://github.com/LazyVim/starter"
+readonly LAZYVIM_DIR="/tmp/revolt-lazyvim"
 readonly CURSOR_REPO="https://github.com/ful1e5/Bibata_Cursor"
 readonly CHAOTIC_KEY="3056513887B78AEB"
 # blackarch keyring signers: KEYRING_SIGNERS of https://blackarch.org/strap.sh ("keep in sync with blackarch-trusted")
@@ -38,13 +41,14 @@ readonly II_EXTRA_PKGS=(yay uv rsync git base-devel bluez bluez-utils bluez-dini
 
 # ---- pinned third-party sources: reproducible, reviewable builds (refresh with tools/update-pins.sh).
 # `./build-iso --latest` ignores the pins. The user's OWN dots (nazwasadfh/dots) follow the branch head by default,
-# because "always the newest" is the point there; set BLITZART_DOTS_REF=<full sha> to pin them too.
+# because "always the newest" is the point there; set REVOLT_DOTS_REF=<full sha> to pin them too.
 # AUR packages built for illogical-impulse follow the AUR heads (the meta packages themselves come from PIN_II).
 # BEGIN PINS
 PIN_OMZ="799f9a8a8ae16e2b6a46dd3e9a9bd657bf614825"
 PIN_SDDM="98996b49e0d5657f94cc0cfb71480da76c83b008"
 PIN_II="21733c3ca7f4edc20faafedea844dc96002c6f7f"
 PIN_E4="a28f6f7035e785fc61eee6cc004f8508779a9776"
+PIN_LAZYVIM="803bc181d7c0d6d5eeba9274d9be49b287294d99"
 PIN_BIBATA_TAG="v2.0.7"
 PIN_BIBATA_SHA256="7d3495864e5bbef02f5e77de760b2905903b63c71495a78ef6306d19a3b556d8"
 PIN_GFONTS="5026800714d07231937d92eb4cceabf06e05d74e"   # github.com/google/fonts (OFL fonts: Patrick Hand, Google Sans Flex)
@@ -54,19 +58,19 @@ PIN_GF_GSFLEX_SHA256="a9ac770798857d5e8ac593ced42b22e40a7c08cec98319f92b0eccc278
 PIN_GF_GSFLEX_OFL_SHA256="fc13d69f63e36d284b6e383d4d1463d8ad404f0aa065e57cf961252d51063137"
 # END PINS
 
-readonly STATE_DIR="/var/cache/blitzart-build"
-readonly BUILD_GPG="$STATE_DIR/gnupg-build"     # isolated pacman keyring: artix, archlinux, chaotic, blackarch, blitzart
+readonly STATE_DIR="/var/cache/revolt-os-build"
+readonly BUILD_GPG="$STATE_DIR/gnupg-build"     # isolated pacman keyring: artix, archlinux, chaotic, blackarch, revolt
 readonly KEYRINGS="$STATE_DIR/keyrings"         # <name>.gpg / -trusted / -revoked, shipped in the ISO
-readonly SIGN_GPG="$STATE_DIR/signing"          # the BlitzArt package signing key (private, root only)
+readonly SIGN_GPG="$STATE_DIR/signing"          # the Revolt package signing key (private, root only)
 readonly BUILD_ROOT="$STATE_DIR/buildroot"      # clean Artix chroot for makepkg / hyprpm / Python wheels
 readonly PREBUILT="$STATE_DIR/prebuilt"         # results that go into the ISO
 readonly KEYRING_MAX_AGE_DAYS=30                # third-party keyrings are fetched again after this many days
-readonly KEYRING_SETUP_VER=4                    # bump when the keyring setup changes (invalidates cached setups)
-readonly BUILDROOT_VER=1                        # bump when the chroot setup changes (recreates it)
-readonly MARK="# blitzart-managed"
+readonly KEYRING_SETUP_VER=5                    # bump when the keyring setup changes (invalidates cached setups)
+readonly BUILDROOT_VER=2                        # bump when the chroot setup changes (recreates it)
+readonly MARK="# revolt-managed"
 
 # ---- shared helpers (msg info ok warn die have ba_ask ba_step ba_banner ...): inlined by tools/bundle.sh
-source /usr/lib/blitzart/common.sh   # @@COMMON@@
+source /usr/lib/revolt-os/common.sh   # @@COMMON@@
 
 usage() {
     cat <<EOF
@@ -81,9 +85,9 @@ Usage: ./build-iso [options]
   -h, --help             this help
 
 Environment:
-  BLITZART_DOTS_URL      dots repository   (default: $DOTS_URL)
-  BLITZART_DOTS_REF      pin the dots to this full commit sha (default: branch head)
-  BLITZART_KERNELS       kernels cached in the offline repo (default: "linux linux-lts linux-zen")
+  REVOLT_DOTS_URL      dots repository   (default: $DOTS_URL)
+  REVOLT_DOTS_REF      pin the dots to this full commit sha (default: branch head)
+  REVOLT_KERNELS       kernels cached in the offline repo (default: "linux linux-lts linux-zen")
   WORKSPACE_DIR          artools workspace (default: ~/artools-workspace)
 EOF
 }
@@ -156,29 +160,51 @@ cleanup() {
     return 0
 }
 
+# the build cache of a builder from before the rename
+migrate_state_dir() {
+    local old f
+    for old in /var/cache/revolt-build /var/cache/blitzart-build; do
+        [[ -d $old && ! -e $STATE_DIR ]] || continue
+        findmnt -R "$old/buildroot" >/dev/null 2>&1 && umount -R "$old/buildroot"
+        mv "$old" "$STATE_DIR" && info "moved $old to $STATE_DIR"
+    done
+    # keyring files of the build key were called blitzart.* before the rename
+    for f in "$STATE_DIR"/keyrings/blitzart*; do [[ -e $f ]] && mv "$f" "${f//\/blitzart/\/revolt}"; done
+    return 0
+}
+
 extract_payload() {
-    STAGE=$(mktemp -d /tmp/blitzart-stage.XXXXXX)
+    STAGE=$(mktemp -d /tmp/revolt-stage.XXXXXX)
     trap cleanup EXIT
     awk '/^__PAYLOAD__$/{f=1;next} f' "$0" | base64 -d | tar -xz -C "$STAGE" \
         || die "cannot unpack the embedded payload (is this file truncated?)"
     [[ -d $STAGE/profile/$PROFILE ]] || die "payload is missing the profile"
 }
 
-# A BlitzArt build host carries the snapshot hooks in /etc/pacman.d/hooks. pacman runs host hooks also for the roots
+# A Revolt build host carries the snapshot hooks in /etc/pacman.d/hooks. pacman runs host hooks also for the roots
 # artools installs into, and the old hooks (Depends = snapper) then fail there ("could not satisfy dependencies").
-# Replace them with the current ones, which do nothing where snapper / blitzart-snap is missing.
+# Replace them with the current ones, which do nothing where snapper / revolt-snap is missing.
 update_host_hooks() {
-    local h src=$STAGE/profile/$PROFILE/live-overlay/usr/share/blitzart
-    for h in 00-blitzart-snap-pre.hook zz-blitzart-snap-post.hook; do
+    local h old script src=$STAGE/profile/$PROFILE/live-overlay/usr/share/revolt-os
+    for h in 00-revolt-snap-pre.hook zz-revolt-snap-post.hook; do
         [[ -f /etc/pacman.d/hooks/$h && -f $src/$h ]] || continue
         cmp -s "$src/$h" "/etc/pacman.d/hooks/$h" && continue
         install -m644 "$src/$h" "/etc/pacman.d/hooks/$h" && info "updated this machine's /etc/pacman.d/hooks/$h"
     done
+    # hooks of a machine installed before the rename (blitzart-*): same guard, still calling the old script
+    for old in 00-blitzart-snap-pre.hook zz-blitzart-snap-post.hook; do
+        h=${old//blitzart/revolt}
+        [[ -f /etc/pacman.d/hooks/$old && -f $src/$h ]] || continue
+        grep -q '^Depends' "/etc/pacman.d/hooks/$old" || continue
+        script=/usr/local/bin/blitzart-snap
+        sed -e "s|/usr/local/bin/revolt-snap|$script|g" -e 's|revolt|blitzart|g' "$src/$h" >"/etc/pacman.d/hooks/$old" \
+            && info "updated this machine's /etc/pacman.d/hooks/$old"
+    done
 }
 
-# replace the COMMON marker line of a BlitzArt script with the shared helpers (same as tools/bundle.sh does for build-iso)
+# replace the COMMON marker line of a Revolt script with the shared helpers (same as tools/bundle.sh does for build-iso)
 inline_common() { # src dst mode
-    local lib=$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/common.sh
+    local lib=$STAGE/profile/$PROFILE/live-overlay/usr/lib/revolt-os/common.sh
     install -d "$(dirname "$2")"
     awk -v lib="$lib" '/@@COMMON[@]@/ { while ((getline l < lib) > 0) print l; close(lib); next } { print }' "$1" >"$2"
     chmod "$3" "$2"
@@ -250,14 +276,14 @@ Include = /etc/pacman.d/mirrorlist-arch
 EOF
 }
 
-# Everything the offline repo is made from: [blitzart-build] (the packages built here, if any) FIRST, then artix + arch,
+# Everything the offline repo is made from: [revolt-build] (the packages built here, if any) FIRST, then artix + arch,
 # then chaotic-aur and blackarch LAST (so a package that exists in the official repos always comes from there).
 # Verified with the isolated build keyring.
 write_build_conf() { # file
     write_pacman_conf "$1" "Required DatabaseOptional"
     sed -i "0,/^\[options\]/s||[options]\nGPGDir = $BUILD_GPG|" "$1"
-    if [[ -f $BUILD_ROOT/build/repo/blitzart-build.db.tar.zst ]]; then
-        sed -i "0,/^\[system\]/s||[blitzart-build]\nServer = file://$BUILD_ROOT/build/repo\n\n[system]|" "$1"
+    if [[ -f $BUILD_ROOT/build/repo/revolt-build.db.tar.zst ]]; then
+        sed -i "0,/^\[system\]/s||[revolt-build]\nServer = file://$BUILD_ROOT/build/repo\n\n[system]|" "$1"
     fi
     cat >>"$1" <<'EOF'
 
@@ -286,11 +312,11 @@ install_artools_conf() {
     mkdir -p "$CONF_DIR/pacman.conf.d"
     for f in "${targets[@]}"; do
         dst=$CONF_DIR/pacman.conf.d/$f
-        if [[ -f $dst ]] && ! grep -q "^$MARK" "$dst"; then cp -n "$dst" "$dst.bak-blitzart" && info "backed up your $dst"; fi
+        if [[ -f $dst ]] && ! grep -qE "^# (revolt|blitzart)-managed" "$dst"; then cp -n "$dst" "$dst.bak-revolt" && info "backed up your $dst"; fi
         write_pacman_conf "$dst" "Required DatabaseOptional"
     done
     dst=$CONF_DIR/pacman-default.conf
-    if [[ -f $dst ]] && ! grep -q "^$MARK" "$dst"; then cp -n "$dst" "$dst.bak-blitzart" && info "backed up your $dst"; fi
+    if [[ -f $dst ]] && ! grep -qE "^# (revolt|blitzart)-managed" "$dst"; then cp -n "$dst" "$dst.bak-revolt" && info "backed up your $dst"; fi
     write_pacman_conf "$dst" "Required DatabaseOptional"
     chown -R "$REAL_USER":"$(id -gn "$REAL_USER")" "$CONF_DIR" 2>/dev/null || true
 }
@@ -336,7 +362,7 @@ profile_package_names() {
 # Fail in seconds (not mid-build) when an ESSENTIAL package name (live profile, base system, tools, kernels) does not
 # exist; everything else (graphical stack, catalogue) only warns - the installer gets it from the network then.
 check_package_names() {
-    local -a ess opt; local missing conf=$STATE_DIR/pacman-dl.conf db=$STATE_DIR/db pk=$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/packages.sh
+    local -a ess opt; local missing conf=$STATE_DIR/pacman-dl.conf db=$STATE_DIR/db pk=$STAGE/profile/$PROFILE/live-overlay/usr/lib/revolt-os/packages.sh
     msg "Verifying that every package name exists"
     sync_dl_db
     if [[ -f $STATE_DIR/keyring.ok ]] && sync_build_db; then conf=$STATE_DIR/pacman-build.conf; db=$STATE_DIR/db-build; fi
@@ -355,8 +381,8 @@ check_package_names() {
 # ------------------------------------------------------------------ keyrings
 # One isolated keyring for the whole build (the host keyring is never touched): artix + archlinux, chaotic-aur and
 # blackarch (each loaded from its own keyring PACKAGE after verifying that package's signature against the known
-# signer fingerprints) and the BlitzArt key of this machine. The keyring files are also shipped in the ISO, where
-# blitzinstall loads them with `pacman-key --populate` - no keyserver, no network.
+# signer fingerprints) and the Revolt key of this machine. The keyring files are also shipped in the ISO, where
+# revolt-install loads them with `pacman-key --populate` - no keyserver, no network.
 
 # keyring_load <name> <pkgfile> <sigfile> <trusted signer fpr>... : verify, extract to $KEYRINGS, import into BUILD_GPG
 keyring_load() {
@@ -424,34 +450,34 @@ keyring_blackarch() {
     rm -rf "$d"; return $rc
 }
 
-# The BlitzArt signing key of THIS machine (created once, kept in $SIGN_GPG, root only). Every package built here is
-# signed with it; the ISO carries the public half as the "blitzart" pacman keyring.
+# The Revolt signing key of THIS machine (created once, kept in $SIGN_GPG, root only). Every package built here is
+# signed with it; the ISO carries the public half as the "revolt" pacman keyring.
 signing_key() {
     install -d -m700 "$SIGN_GPG"
     BA_FPR=$(gpg --homedir "$SIGN_GPG" --with-colons --list-secret-keys 2>/dev/null | awk -F: '/^fpr/ { print $10; exit }')
     if [[ -z $BA_FPR ]]; then
-        info "creating the BlitzArt package signing key for this machine"
+        info "creating the Revolt package signing key for this machine"
         gpg --homedir "$SIGN_GPG" --batch --passphrase '' \
-            --quick-gen-key "BlitzArt build key ($(cat /etc/hostname 2>/dev/null || echo host)) <build@blitzart.invalid>" ed25519 sign never \
+            --quick-gen-key "Revolt build key ($(cat /etc/hostname 2>/dev/null || echo host)) <build@revolt.invalid>" ed25519 sign never \
             >/dev/null 2>&1 || die "cannot create the signing key"
         BA_FPR=$(gpg --homedir "$SIGN_GPG" --with-colons --list-secret-keys | awk -F: '/^fpr/ { print $10; exit }')
     fi
     [[ $BA_FPR =~ ^[0-9A-F]{40}$ ]] || die "no usable signing key in $SIGN_GPG"
     mkdir -p "$KEYRINGS"
-    gpg --homedir "$SIGN_GPG" --batch --export "$BA_FPR" >"$KEYRINGS/blitzart.gpg"
-    printf '%s:4:\n' "$BA_FPR" >"$KEYRINGS/blitzart-trusted"
-    : >"$KEYRINGS/blitzart-revoked"
-    info "BlitzArt signing key ${BA_FPR: -16}"
+    gpg --homedir "$SIGN_GPG" --batch --export "$BA_FPR" >"$KEYRINGS/revolt.gpg"
+    printf '%s:4:\n' "$BA_FPR" >"$KEYRINGS/revolt-trusted"
+    : >"$KEYRINGS/revolt-revoked"
+    info "Revolt signing key ${BA_FPR: -16}"
 }
 
 sign_pkg() { gpg --homedir "$SIGN_GPG" --batch --yes --no-armor -u "$BA_FPR" --detach-sign "$1"; }
 
 setup_build_keyring() {
-    msg "Setting up the build keyring (artix, archlinux, chaotic-aur, blackarch, blitzart)"
+    msg "Setting up the build keyring (artix, archlinux, chaotic-aur, blackarch, revolt)"
     signing_key
     if [[ $(cat "$STATE_DIR/keyring.ok" 2>/dev/null) == "$KEYRING_SETUP_VER" ]] \
        && [[ -n $(find "$STATE_DIR/keyring.ok" -mtime "-$KEYRING_MAX_AGE_DAYS" 2>/dev/null) ]]; then
-        keyring_import blitzart >/dev/null || die "cannot trust the BlitzArt key"
+        keyring_import revolt >/dev/null || die "cannot trust the Revolt key"
         info "keyring cached (refreshed every $KEYRING_MAX_AGE_DAYS days)"; return 0
     fi
     rm -f "$STATE_DIR/keyring.ok"
@@ -460,7 +486,7 @@ setup_build_keyring() {
     pacman-key --gpgdir "$BUILD_GPG" --populate artix archlinux >/dev/null 2>&1 || die "cannot populate artix/archlinux"
     keyring_chaotic   || die "chaotic-aur keyring setup failed (see the warnings above)"
     keyring_blackarch || die "blackarch keyring setup failed (see the warnings above)"
-    keyring_import blitzart || die "cannot trust the BlitzArt key"
+    keyring_import revolt || die "cannot trust the Revolt key"
     printf %s "$KEYRING_SETUP_VER" >"$STATE_DIR/keyring.ok"
 }
 
@@ -472,8 +498,8 @@ bru() { artix-chroot "$BUILD_ROOT" runuser -u builder -- env HOME=/home/builder 
 
 write_br_conf() { # the chroot's own pacman.conf (paths inside the chroot)
     write_pacman_conf "$BUILD_ROOT/etc/pacman.conf" "Required DatabaseOptional"
-    if [[ -f $BUILD_ROOT/build/repo/blitzart-build.db.tar.zst ]]; then
-        sed -i "0,/^\[system\]/s||[blitzart-build]\nServer = file:///build/repo\n\n[system]|" "$BUILD_ROOT/etc/pacman.conf"
+    if [[ -f $BUILD_ROOT/build/repo/revolt-build.db.tar.zst ]]; then
+        sed -i "0,/^\[system\]/s||[revolt-build]\nServer = file:///build/repo\n\n[system]|" "$BUILD_ROOT/etc/pacman.conf"
     fi
     printf '\n[chaotic-aur]\nServer = https://cdn-mirror.chaotic.cx/$repo/$arch\n' >>"$BUILD_ROOT/etc/pacman.conf"
     # disk space is checked by the host; inside a chroot pacman cannot always map its cachedir to a mount
@@ -496,7 +522,7 @@ buildroot_umount() {
 
 buildroot_prepare() {
     msg "Preparing the build chroot ($BUILD_ROOT)"
-    if ((CLEAN_BR)) || [[ $(cat "$BUILD_ROOT/.blitzart-buildroot" 2>/dev/null) != "$BUILDROOT_VER" ]]; then
+    if ((CLEAN_BR)) || [[ $(cat "$BUILD_ROOT/.revolt-buildroot" 2>/dev/null) != "$BUILDROOT_VER" ]]; then
         if [[ -d $BUILD_ROOT ]]; then
             BR_MOUNTED=1; buildroot_umount
             findmnt -R "$BUILD_ROOT" >/dev/null 2>&1 && die "$BUILD_ROOT is still mounted - unmount it and run again"
@@ -507,7 +533,7 @@ buildroot_prepare() {
         # -G: do not copy the host keyring (the chroot gets its own below); older basestrap without -G: copy it
         basestrap -G -C "$STATE_DIR/pacman-dl.conf" "$BUILD_ROOT" "${base[@]}" >/dev/null \
             || basestrap -C "$STATE_DIR/pacman-dl.conf" "$BUILD_ROOT" "${base[@]}" >/dev/null || die "cannot create the build chroot"
-        printf %s "$BUILDROOT_VER" >"$BUILD_ROOT/.blitzart-buildroot"
+        printf %s "$BUILDROOT_VER" >"$BUILD_ROOT/.revolt-buildroot"
     fi
     buildroot_mount
     install -Dm644 /etc/pacman.d/mirrorlist "$BUILD_ROOT/etc/pacman.d/mirrorlist"
@@ -515,13 +541,13 @@ buildroot_prepare() {
     install -d "$BUILD_ROOT/usr/share/pacman/keyrings"
     cp "$KEYRINGS"/* "$BUILD_ROOT/usr/share/pacman/keyrings/"
     br pacman-key --init >/dev/null 2>&1
-    br pacman-key --populate artix archlinux chaotic blitzart >/dev/null 2>&1 || die "cannot populate the chroot keyring"
+    br pacman-key --populate artix archlinux chaotic revolt >/dev/null 2>&1 || die "cannot populate the chroot keyring"
     br id builder >/dev/null 2>&1 || br useradd -m -U builder || die "cannot create the build user"
     install -Dm440 /dev/stdin "$BUILD_ROOT/etc/sudoers.d/builder" <<<'Defaults:builder !authenticate
 builder ALL=(ALL:ALL) NOPASSWD: ALL'
     install -d -o "$(br id -u builder)" -g "$(br id -g builder)" "$BUILD_ROOT/build" "$BUILD_ROOT"/build/{src,out,srcdest,work,stamps,repo}
     # makepkg: sources and build dirs outside the PKGBUILD dirs (so a dir's checksum = its recipe), no debug packages
-    install -Dm644 /dev/stdin "$BUILD_ROOT/etc/makepkg.conf.d/blitzart.conf" <<'EOF'
+    install -Dm644 /dev/stdin "$BUILD_ROOT/etc/makepkg.conf.d/revolt.conf" <<'EOF'
 PKGDEST=/build/out
 SRCDEST=/build/srcdest
 BUILDDIR=/build/work
@@ -531,14 +557,14 @@ EOF
     br pacman -Syu --noconfirm >/dev/null || die "cannot update the build chroot"
 }
 
-br_refresh_repo() { # sign new packages in /build/out, add everything to [blitzart-build]
+br_refresh_repo() { # sign new packages in /build/out, add everything to [revolt-build]
     local f out=$BUILD_ROOT/build/out repo=$BUILD_ROOT/build/repo n=0
     shopt -s nullglob
     for f in "$out"/*.pkg.tar.*; do
         [[ $f == *.sig ]] && continue
         sign_pkg "$f" || die "cannot sign $(basename "$f")"
         mv -f "$f" "$f.sig" "$repo/"
-        repo-add -q -R "$repo/blitzart-build.db.tar.zst" "$repo/$(basename "$f")" >/dev/null || die "repo-add failed"
+        repo-add -q -R "$repo/revolt-build.db.tar.zst" "$repo/$(basename "$f")" >/dev/null || die "repo-add failed"
         n=$((n + 1))
     done
     shopt -u nullglob
@@ -608,27 +634,27 @@ build_recipe() {
 }
 
 build_keyring_pkg() {
-    local d=$BUILD_ROOT/build/src/blitzart-keyring
+    local d=$BUILD_ROOT/build/src/revolt-keyring
     install -d -o "$(br id -u builder)" "$d"
-    cp "$KEYRINGS"/blitzart.gpg "$KEYRINGS"/blitzart-trusted "$KEYRINGS"/blitzart-revoked "$d/"
+    cp "$KEYRINGS"/revolt.gpg "$KEYRINGS"/revolt-trusted "$KEYRINGS"/revolt-revoked "$d/"
     cat >"$d/PKGBUILD" <<EOF
-# generated by build-iso: the public key of the machine that built this BlitzArt ISO
-pkgname=blitzart-keyring
+# generated by build-iso: the public key of the machine that built this Revolt ISO
+pkgname=revolt-keyring
 pkgver=1.${BA_FPR: -8}
 pkgrel=1
-pkgdesc='BlitzArt package signing key of the build machine'
+pkgdesc='Revolt package signing key of the build machine'
 arch=(any)
 license=(MIT)
-source=(blitzart.gpg blitzart-trusted blitzart-revoked)
+source=(revolt.gpg revolt-trusted revolt-revoked)
 sha256sums=(SKIP SKIP SKIP)
-package() { install -Dm644 -t "\$pkgdir/usr/share/pacman/keyrings" blitzart.gpg blitzart-trusted blitzart-revoked; }
+package() { install -Dm644 -t "\$pkgdir/usr/share/pacman/keyrings" revolt.gpg revolt-trusted revolt-revoked; }
 EOF
     chown -R "$(br id -u builder):$(br id -g builder)" "$d"
-    build_recipe /build/src/blitzart-keyring || die "cannot build blitzart-keyring"
+    build_recipe /build/src/revolt-keyring || die "cannot build revolt-keyring"
 }
 
 # illogical-impulse's meta packages (sdata/dist-arch/*): quickshell + microtex from source, the rest are dependency lists;
-# AUR-only dependencies are built first. Result: BA_II_PKGS for blitzinstall.
+# AUR-only dependencies are built first. Result: BA_II_PKGS for revolt-install.
 build_ii_packages() {
     local d names=() failed=0
     msg "Building illogical-impulse's packages (quickshell, microtex, AUR dependencies) - this takes a while"
@@ -650,7 +676,7 @@ build_ii_packages() {
 }
 
 # Python 3.12 (python-build-standalone via uv, relocatable) + every wheel of ii's requirements.txt, built against the
-# packages of this ISO. blitzinstall creates ~/.local/state/quickshell/.venv from them offline.
+# packages of this ISO. revolt-install creates ~/.local/state/quickshell/.venv from them offline.
 build_python() {
     local req=$II_DIR/sdata/uv/requirements.txt py pydir
     [[ -f $req ]] || { warn "dots-hyprland has no sdata/uv/requirements.txt - Python not prebuilt"; return 1; }
@@ -677,19 +703,19 @@ build_python() {
     info "Python $pydir + $(find "$PREBUILT/wheels" -name '*.whl' | wc -l) wheels"
 }
 
-# The Hyprland plugins of the user's hypr config, built by the same blitzart-hyprpm-setup the installed system uses.
+# The Hyprland plugins of the user's hypr config, built by the same revolt-hyprpm-setup the installed system uses.
 # hyprpm keeps its state per user (/var/cache/hyprpm/<user>, older versions: ~/.local/share/hyprpm); it is packed with
-# the Hyprland version it was built for, blitzinstall moves it to the new user and rewrites the paths.
+# the Hyprland version it was built for, revolt-install moves it to the new user and rewrites the paths.
 build_hyprpm() {
     local -a gui; local hv state layout
     msg "Building the Hyprland plugins (hyprpm)"
     # shellcheck source=/dev/null
-    mapfile -t gui < <(. "$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/packages.sh"; printf '%s\n' "${BA_GUI_PKGS[@]}" \
+    mapfile -t gui < <(. "$STAGE/profile/$PROFILE/live-overlay/usr/lib/revolt-os/packages.sh"; printf '%s\n' "${BA_GUI_PKGS[@]}" \
         | grep -vxE 'brave-bin|kitty|dolphin|sddm.*')
     br pacman -S --needed --noconfirm "${gui[@]}" python >/dev/null || { warn "cannot install Hyprland in the chroot"; return 1; }
-    inline_common "$STAGE/profile/$PROFILE/live-overlay/usr/share/blitzart/blitzart-hyprpm-setup" "$BUILD_ROOT/usr/local/bin/blitzart-hyprpm-setup" 755
-    install -Dm644 "$STAGE/profile/$PROFILE/live-overlay/usr/share/blitzart/hyprpm-plugins.list" "$BUILD_ROOT/usr/local/share/blitzart/hyprpm-plugins.list"
-    if ! bru blitzart-hyprpm-setup >"$STATE_DIR/build-hyprpm.log" 2>&1; then
+    inline_common "$STAGE/profile/$PROFILE/live-overlay/usr/share/revolt-os/revolt-hyprpm-setup" "$BUILD_ROOT/usr/local/bin/revolt-hyprpm-setup" 755
+    install -Dm644 "$STAGE/profile/$PROFILE/live-overlay/usr/share/revolt-os/hyprpm-plugins.list" "$BUILD_ROOT/usr/local/share/revolt-os/hyprpm-plugins.list"
+    if ! bru revolt-hyprpm-setup >"$STATE_DIR/build-hyprpm.log" 2>&1; then
         warn "some Hyprland plugins failed to build (log: $STATE_DIR/build-hyprpm.log)"; tail -n 20 "$STATE_DIR/build-hyprpm.log" >&2
         return 1
     fi
@@ -716,7 +742,7 @@ prebuild() {
 }
 
 write_ii_packages() {
-    local out=$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/ii-packages.sh p
+    local out=$STAGE/profile/$PROFILE/live-overlay/usr/lib/revolt-os/ii-packages.sh p
     {
         echo "# generated by build-iso from end-4/dots-hyprland $(git -C "$II_DIR" rev-parse --short HEAD)"
         echo "BA_II_BUILT=${II_BUILT:-0}"
@@ -771,9 +797,9 @@ resolvable_subset() {
 build_offline_repo() { # $1 = destination dir
     local dest=$1 conf db e; local -a core pkgs opt_ok=() opt_bad=()
     # shellcheck source=/dev/null
-    . "$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/packages.sh"
-    # BLITZART_KERNELS="linux linux-lts": cache only these kernels (smaller ISO); the installer gets the others online
-    if [[ -n ${BLITZART_KERNELS:-} ]]; then read -ra BA_KERNELS <<<"$BLITZART_KERNELS"; info "kernels in the offline repo: ${BA_KERNELS[*]}"; fi
+    . "$STAGE/profile/$PROFILE/live-overlay/usr/lib/revolt-os/packages.sh"
+    # REVOLT_KERNELS="linux linux-lts": cache only these kernels (smaller ISO); the installer gets the others online
+    if [[ -n ${REVOLT_KERNELS:-} ]]; then read -ra BA_KERNELS <<<"$REVOLT_KERNELS"; info "kernels in the offline repo: ${BA_KERNELS[*]}"; fi
     sync_dl_db
     if [[ -f $STATE_DIR/keyring.ok ]] && sync_build_db; then
         conf=$STATE_DIR/pacman-build.conf; db=$STATE_DIR/db-build
@@ -803,17 +829,17 @@ build_offline_repo() { # $1 = destination dir
     info "catalogue: ${#opt_ok[@]} of $((${#opt_ok[@]} + ${#opt_bad[@]})) entries in the ISO"
 
     find "$dest" -maxdepth 1 -name '*.pkg.tar.*' ! -name '*.sig' -print0 \
-        | xargs -0 repo-add -q "$dest/blitzart-local.db.tar.zst" >/dev/null
+        | xargs -0 repo-add -q "$dest/revolt-local.db.tar.zst" >/dev/null
     offline_selfcheck "$dest"
     info "offline repo: $(find "$dest" -maxdepth 1 -name '*.pkg.tar.*' ! -name '*.sig' | wc -l) signed packages, $(du -sh "$dest" | cut -f1)"
 }
 
-# Resolve every package set the installer uses against the offline repo ALONE. The result (blitzart-repo.info) tells
-# blitzinstall whether it may install without network.
+# Resolve every package set the installer uses against the offline repo ALONE. The result (revolt-repo.info) tells
+# revolt-install whether it may install without network.
 offline_selfcheck() {
     local dest=$1 conf db miss base_miss=() gui_miss=() base_ok=1 gui_ok=1 name
     conf=$(mktemp); db=$(mktemp -d)
-    printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n\n[blitzart-local]\nServer = file://%s\n' "$dest" >"$conf"
+    printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n\n[revolt-local]\nServer = file://%s\n' "$dest" >"$conf"
     qpac "$conf" "$db" -Sy >/dev/null 2>&1 || { warn "the offline repo cannot be read"; base_ok=0; gui_ok=0; }
     mapfile -t miss < <(missing_pkgs "$conf" "$db" "${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}" "${BA_REPO_KEYRING_PKGS[@]}" "${BA_REPO_PKGS[@]}")
     base_miss+=("${miss[@]}")
@@ -839,9 +865,9 @@ offline_selfcheck() {
         echo "BA_OFFLINE_BASE=$base_ok"
         echo "BA_OFFLINE_GUI=$gui_ok"
         echo "BA_OFFLINE_MISSING=\"${base_miss[*]} ${gui_miss[*]}\""
-    } >"$dest/blitzart-repo.info"
-    bsdtar -tf "$dest/blitzart-local.db.tar.zst" | awk -F/ 'NF > 1 && $2 == "desc" { n = split($1, a, "-"); s = a[1]; for (i = 2; i <= n - 2; i++) s = s "-" a[i]; print s }' \
-        | sort -u >"$dest/blitzart-repo.pkgs"
+    } >"$dest/revolt-repo.info"
+    bsdtar -tf "$dest/revolt-local.db.tar.zst" | awk -F/ 'NF > 1 && $2 == "desc" { n = split($1, a, "-"); s = a[1]; for (i = 2; i <= n - 2; i++) s = s "-" a[i]; print s }' \
+        | sort -u >"$dest/revolt-repo.pkgs"
     rm -rf "$conf" "$db"
     if ((base_ok && gui_ok)); then ok "offline repo is complete: the installer works without network (graphical option included)"
     elif ((base_ok)); then warn "offline: the base system is complete, the graphical option still needs the network (${gui_miss[*]})"
@@ -930,28 +956,33 @@ stage_profile() {
     local iso_profiles=$WORKSPACE/iso-profiles
     msg "Staging the profile in $iso_profiles"
     mkdir -p "$WORKSPACE"
-    if [[ -e $iso_profiles && ! -e $iso_profiles/.blitzart ]]; then
+    [[ -e $iso_profiles/.blitzart ]] && mv "$iso_profiles/.blitzart" "$iso_profiles/.revolt"   # made by older builders
+    if [[ -e $iso_profiles && ! -e $iso_profiles/.revolt ]]; then
         warn "$iso_profiles exists and is not managed by build-iso"
         ask "Move it to $iso_profiles.bak-$(date +%s) and continue?" || die "aborted"
         mv "$iso_profiles" "$iso_profiles.bak-$(date +%s)"
     fi
     rm -rf "$iso_profiles"
     mkdir -p "$iso_profiles"
-    : >"$iso_profiles/.blitzart"
+    : >"$iso_profiles/.revolt"
     cp -a "$STAGE/profile/common" "$iso_profiles/common"
     cp -a "$STAGE/profile/$PROFILE" "$iso_profiles/$PROFILE"
 
-    local lo=$iso_profiles/$PROFILE/live-overlay sh=$iso_profiles/$PROFILE/live-overlay/usr/share/blitzart
+    local lo=$iso_profiles/$PROFILE/live-overlay sh=$iso_profiles/$PROFILE/live-overlay/usr/share/revolt-os
     # standalone tools get the shared helpers inlined (they also run on the installed system)
-    inline_common "$STAGE/data/blitz" "$lo/usr/local/bin/blitz" 755
-    inline_common "$STAGE/profile/$PROFILE/live-overlay/usr/share/blitzart/blitzart-hyprpm-setup" "$sh/blitzart-hyprpm-setup" 755
+    inline_common "$STAGE/data/revolt" "$lo/usr/local/bin/revolt" 755
+    inline_common "$STAGE/profile/$PROFILE/live-overlay/usr/share/revolt-os/revolt-hyprpm-setup" "$sh/revolt-hyprpm-setup" 755
 
     # dots (fastfetch, eza, hypr, kitty, starship.toml, .zshrc, config.json = illogical-impulse settings)
     local d=$sh/dots item
     mkdir -p "$d"
-    for item in fastfetch eza hypr kitty starship.toml .zshrc config.json; do
+    # (+ what the dots' own install.sh puts in place: wall.jpg -> ~/Photos, face.jpg -> ~, superduper.json -> easyeffects)
+    for item in fastfetch eza hypr kitty starship.toml .zshrc config.json wall.jpg face.jpg superduper.json; do
         if [[ -e $DOTS_DIR/$item ]]; then cp -a "$DOTS_DIR/$item" "$d/"; else warn "dots repo has no '$item'"; fi
     done
+    # LazyVim starter (~/.config/nvim; LazyVim fetches its plugins on the first start of nvim)
+    mkdir -p "$sh/nvim"
+    (cd "$LAZYVIM_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$sh/nvim"
     # oh-my-zsh, sddm-slice (no .git)
     mkdir -p "$sh/oh-my-zsh" "$sh/sddm-theme/sddm-slice"
     (cd "$OMZ_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$sh/oh-my-zsh"
@@ -981,7 +1012,7 @@ stage_profile() {
     [[ -z $dangling ]] || die "dangling symlinks in the profile (cp would fail): $dangling"
 
     if ((OFFLINE && !QUERY)); then
-        # third-party keyrings for the live system's pacman (blitzinstall: pacman-key --populate ...)
+        # third-party keyrings for the live system's pacman (revolt-install: pacman-key --populate ...)
         if [[ -f $STATE_DIR/keyring.ok ]]; then
             install -d "$lo/usr/share/pacman/keyrings"
             cp "$KEYRINGS"/* "$lo/usr/share/pacman/keyrings/"
@@ -996,9 +1027,30 @@ stage_profile() {
             install -Dm644 "$PREBUILT/hyprpm.info" "$sh/prebuilt/hyprpm.info"
             install -m644 "$PREBUILT/hyprpm.tar.zst" "$sh/prebuilt/"
         fi
-        build_offline_repo "$lo/opt/blitzart/repo"
+        build_offline_repo "$lo/opt/revolt-os/repo"
     fi
     chown -R "$REAL_USER":"$(id -gn "$REAL_USER")" "$WORKSPACE" 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------ ISO name
+# revolt-blitz-<day>-<month, 3 letters>-<year>-<hour>:<minute>-<arch>.iso, e.g. revolt-blitz-29-nov-2026-16:43-x86_64.iso
+# (time of the end of the build). Files next to it that artools made for the same image (checksums, signatures:
+# <iso>.sha256 ...) are renamed with it. Prints the new path.
+iso_name() { local n; n=$(LC_ALL=C date "+revolt-blitz-%d-%b-%Y-%H:%M-$(uname -m).iso"); echo "${n,,}"; }
+rename_iso() {
+    local iso=$1 dir new f
+    dir=$(dirname "$iso"); new=$dir/$(iso_name)
+    [[ $iso == "$new" ]] && { echo "$iso"; return 0; }
+    for f in "$iso"*; do
+        [[ -e $f ]] || continue
+        mv -f "$f" "$new${f#"$iso"}" || { warn "cannot rename $f"; echo "$iso"; return 0; }
+        chown "$REAL_USER":"$(id -gn "$REAL_USER")" "$new${f#"$iso"}" 2>/dev/null || true
+    done
+    # checksum files name the image inside: point them to the new name
+    for f in "$new".*; do
+        [[ -f $f ]] && [[ $f == *sum* || $f == *.sha256 || $f == *.md5 ]] && sed -i "s|$(basename "$iso")|$(basename "$new")|g" "$f"
+    done
+    echo "$new"
 }
 
 # ------------------------------------------------------------------ main
@@ -1009,16 +1061,18 @@ main() {
     ((PREBUILD)) && steps=7
     ba_step $((++step)) "$steps" "Build dependencies"
     check_deps
+    migrate_state_dir
     extract_payload
     update_host_hooks
 
     ba_step $((++step)) "$steps" "Sources"
-    sync_repo "$DOTS_URL" "$DOTS_DIR" "dots" "${BLITZART_DOTS_REF:-}"
+    sync_repo "$DOTS_URL" "$DOTS_DIR" "dots" "${REVOLT_DOTS_REF:-}"
     sync_repo "$OMZ_URL" "$OMZ_DIR" "oh-my-zsh" "$(pin "$PIN_OMZ")"
     sync_repo "$SDDM_URL" "$SDDM_DIR" "sddm-slice theme" "$(pin "$PIN_SDDM")"
     sync_repo "$II_URL" "$II_DIR" "illogical-impulse (dots-hyprland)" "$(pin "$PIN_II")"
     git -C "$II_DIR" submodule update --init --recursive --depth 1 -q || warn "dots-hyprland submodules could not be fetched"
     sync_repo "$E4_URL" "$E4_DIR" "end4-pC" "$(pin "$PIN_E4")"
+    sync_repo "$LAZYVIM_URL" "$LAZYVIM_DIR" "LazyVim starter" "$(pin "$PIN_LAZYVIM")"
 
     ba_step $((++step)) "$steps" "Repositories and keyrings"
     install_artools_conf
@@ -1049,7 +1103,12 @@ main() {
     local iso
     iso=$(find "$WORKSPACE/iso" /var/lib/artools/iso "$REAL_HOME/artools-workspace/iso" -name '*.iso' -newer "$STAGE" 2>/dev/null | sort | tail -n1 || true)
     echo
-    if [[ -n $iso ]]; then ok "ISO: $iso ($(du -h "$iso" | cut -f1))"; else msg "Build finished - look for the ISO under $WORKSPACE/iso or /var/lib/artools/iso"; fi
+    if [[ -n $iso ]]; then
+        iso=$(rename_iso "$iso")
+        ok "ISO: $iso ($(du -h "$iso" | cut -f1))"
+    else
+        msg "Build finished - look for the ISO under $WORKSPACE/iso or /var/lib/artools/iso"
+    fi
     info "build time: $(((SECONDS - t0) / 60)) min"
 }
 

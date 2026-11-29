@@ -1,5 +1,5 @@
 ---
-# BlitzArt common package set (dinit only).
+# Revolt common package set (dinit only).
 # Schema follows artix/iso-profiles common/common.yaml (artools >= 2026).
 packages-base:
   - base

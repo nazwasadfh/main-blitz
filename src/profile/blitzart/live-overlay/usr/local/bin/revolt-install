@@ -1,0 +1,1414 @@
+#!/usr/bin/env bash
+# revolt-install - Revolt installer (inspired by archinstall)
+# UEFI + GPT only | btrfs (@, @snapshots, @pkg) | GRUB + grub-btrfs | dinit
+set -uo pipefail
+
+readonly VERSION="0.2.0"
+readonly MNT=/mnt
+readonly LOG=/var/log/revolt-install.log
+readonly SHARE=/usr/share/revolt-os
+readonly REPO_DIR=/opt/revolt-os/repo        # the ISO's offline repo (live system)
+readonly TREPO=/opt/revolt-os/repo           # the same repo, bind-mounted into the target while installing
+readonly TITLE="Revolt installer $VERSION"
+readonly BTRFS_OPTS="noatime,compress=zstd:3,space_cache=v2"
+
+# shellcheck source=/dev/null
+. /usr/lib/revolt-os/common.sh
+# shellcheck source=/dev/null
+. /usr/lib/revolt-os/packages.sh
+# shellcheck source=/dev/null
+. /usr/lib/revolt-os/dots.sh
+
+# what the offline repo covers (written by build-iso; missing file = no offline repo)
+BA_OFFLINE_BASE=0; BA_OFFLINE_GUI=0; BA_OFFLINE_MISSING=""
+# shellcheck source=/dev/null
+[[ -r $REPO_DIR/revolt-repo.info ]] && . "$REPO_DIR/revolt-repo.info"
+
+export DIALOGRC=$SHARE/dialogrc
+export BA_WARN_LOG=/tmp/revolt-install-warnings.log   # every warn() also lands here (summary at the end)
+
+# ---------------------------------------------------------------- state
+HOSTNAME_V="revolt"
+DISK=""; PART_MODE="auto"; ESP_PART=""; ROOT_PART=""; FORMAT_ESP=1
+KERNELS=(linux)
+ROOT_PW=""; USER_NAME=""; USER_PW=""
+TZ_V="UTC"; LOCALE_V="en_US.UTF-8"; KEYMAP_V="us"
+EXTRA_PKGS=""      # typed in by the user (any repo, from the network if not on the ISO)
+SKIP_PKGS=" "      # offline: additional packages the user chose to leave out (not on the ISO)
+EXTRA_SEL=()       # picked from the catalogue (packages.sh: BA_DRIVER_CHOICES / BA_EXTRA_CHOICES), as "d<n>" / "a<n>"
+GUI=0      # "Install graphical stuff (EXPERIMENTAL)", default No
+NET=0      # internet reachable (checked at start, re-checked from the menu)
+UPGRADE=1  # with network: update to the newest packages at the end of the installation
+
+# ---------------------------------------------------------------- helpers
+[[ $EUID -eq 0 ]] || { have sudo && exec sudo -E "$0" "$@"; die "Run as root."; }
+have dialog || die "dialog is missing."
+
+DLG() { dialog --backtitle "$TITLE" "$@"; }
+msgbox() { DLG --title "${2:-Revolt}" --msgbox "$1" 12 66; }
+yesno()  { DLG --title "${2:-Confirm}" --defaultno --yesno "$1" 12 66; }
+input()  { DLG --stdout --title "$1" --inputbox "$2" 10 66 "${3:-}"; }
+password() { # prompt twice, echo result
+    local a b
+    while :; do
+        a=$(DLG --stdout --title "$1" --insecure --passwordbox "Password:" 9 60) || return 1
+        [[ -n $a ]] || { msgbox "Password cannot be empty."; continue; }
+        b=$(DLG --stdout --title "$1" --insecure --passwordbox "Repeat password:" 9 60) || return 1
+        [[ $a == "$b" ]] && { printf '%s' "$a"; return 0; }
+        msgbox "Passwords do not match."
+    done
+}
+part() { [[ $1 =~ [0-9]$ ]] && echo "${1}p$2" || echo "${1}$2"; }
+ach()  { artix-chroot "$MNT" "$@"; }
+
+# ---------------------------------------------------------------- preflight
+preflight() {
+    [[ -d /sys/firmware/efi/efivars ]] || { clear; die "Not booted in UEFI mode. Revolt requires UEFI + GPT."; }
+}
+
+have_net() {
+    getent hosts artixlinux.org >/dev/null 2>&1 && curl -fsS -m 8 -o /dev/null https://artixlinux.org
+}
+net_check() { if have_net; then NET=1; else NET=0; fi; }
+has_local() { grep -qxF "$1" "$REPO_DIR/revolt-repo.pkgs" 2>/dev/null; }
+
+net_menu() {
+    local choice
+    while :; do
+        net_check
+        ((NET)) && return 0
+        if ((BA_OFFLINE_BASE)); then
+            choice=$(DLG --stdout --title "Network" --menu "No internet connection.\n\nThis ISO carries every package: you can install OFFLINE.\n$( ((BA_OFFLINE_GUI)) && echo "The graphical option works offline too." || echo "The graphical option needs the network on this ISO.")" 15 66 3 \
+                o "Install offline" \
+                n "Configure network (nmtui)" \
+                r "Retry") || { clear; exit 1; }
+        else
+            choice=$(DLG --stdout --title "Network required" --menu "No internet connection.\nThis ISO has no complete offline repo, so Revolt installs from the network." 13 66 3 \
+                n "Configure network (nmtui)" \
+                r "Retry" \
+                a "Abort") || { clear; exit 1; }
+        fi
+        case $choice in
+            o) return 0 ;;
+            n) nmtui ;;
+            a) clear; exit 1 ;;
+        esac
+    done
+}
+
+welcome() {
+    local off
+    if ((BA_OFFLINE_BASE && BA_OFFLINE_GUI)); then off="complete (base + graphical)"
+    elif ((BA_OFFLINE_BASE)); then off="base system"
+    else off="none"; fi
+    DLG --colors --no-collapse --title "Welcome" --msgbox \
+"\Z5\Zb ____  _ _ _          _         _     ____                 _ _
+| __ )| (_) |_ ____  / \\   _ __| |_  |  _ \\ _____   _____ | | |_
+|  _ \\| | | __|_  / / _ \\ | '__| __| | |_) / _ \\ \\ / / _ \\| | __|
+| |_) | | | |_ / / / ___ \\| |  | |_  |  _ <  __/\\ V / (_) | | |_
+|____/|_|_|\\__/___/_/   \\_\\_|   \\__| |_| \\_\\___| \\_/ \\___/|_|\\__|\Zn
+
+  Artix + dinit | btrfs + snapper | GRUB + grub-btrfs
+
+  Offline packages on this ISO: \Zb$off\Zn
+  Network: \Zb$( ((NET)) && echo online || echo offline)\Zn
+
+  Next: configure the installation, then choose >> Install." 19 76
+}
+
+# ---------------------------------------------------------------- menu pickers
+# real disks only. Filter by TYPE, not by major number: virtio disks (vda) use a dynamic major (often 252/253),
+# which the old `-e 7,11,252` hid; zram also reports TYPE=disk, so it is dropped by name.
+list_disks() {
+    lsblk -dpno NAME,SIZE,TYPE,MODEL 2>/dev/null | awk '
+        $3 == "disk" && $1 !~ /\/(zram|loop|ram)[0-9]*$/ {
+            n=$1; sz=$2; $1=$2=$3=""; sub(/^ +/, ""); gsub(/ +/, " ")
+            printf "%s\t%s\t%s\n", n, sz, $0
+        }'
+}
+
+# the disk this live system booted from (empty if not found)
+live_disk() {
+    local src p
+    src=$(findmnt -no SOURCE /run/artix/bootmnt 2>/dev/null) \
+        || src=$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null) || src=""
+    [[ -n $src ]] || src=$(findmnt -rno SOURCE -t iso9660,udf 2>/dev/null | head -n1)
+    [[ -n $src ]] || return 0
+    p=$(lsblk -no PKNAME "$src" 2>/dev/null | head -n1)
+    [[ -n $p ]] || p=${src##*/}
+    echo "$p"
+}
+
+pick_disk() {
+    local items=() n s m live
+    live=$(live_disk)
+    while IFS=$'\t' read -r n s m; do
+        [[ -n $live && $n == "/dev/$live" ]] && m="$m  <-- LIVE MEDIUM"
+        items+=("$n" "$s ${m:-}")
+    done < <(list_disks)
+    ((${#items[@]})) || { msgbox "No disks found."; return 1; }
+    DLG --stdout --title "Disk" --menu "Select the installation disk:" 18 70 8 "${items[@]}"
+}
+
+pick_part() { # $1 = disk, $2 = prompt
+    local items=() n s f
+    while read -r n s f; do items+=("$n" "$s ${f:--}"); done < <(lsblk -pnlo NAME,SIZE,FSTYPE "$1" | tail -n +2)
+    ((${#items[@]})) || { msgbox "No partitions on $1."; return 1; }
+    DLG --stdout --title "Partition" --menu "$2" 18 70 8 "${items[@]}"
+}
+
+cfg_disk() {
+    local d mode
+    mode=$(DLG --stdout --title "Disk configuration" --menu "Layout: GPT, 1G ESP (/boot/efi) + btrfs root.\nNo separate /home." 13 66 2 \
+        auto   "Wipe the whole disk and partition automatically" \
+        manual "Use existing GPT partitions") || return
+    d=$(pick_disk) || return
+    local live; live=$(live_disk)
+    if [[ -n $live && $d == "/dev/$live" ]]; then
+        yesno "$d is the medium this live system booted from.\nInstalling there destroys the running live system.\n\nContinue anyway?" "Live medium" || return
+    fi
+    if [[ $mode == manual ]]; then
+        if [[ $(lsblk -dno PTTYPE "$d") != gpt ]]; then
+            msgbox "$d does not have a GPT partition table.\nRevolt requires GPT. Use automatic mode or convert the disk first."
+            return
+        fi
+        yesno "Edit partitions with cfdisk first?" "Partitioning" && cfdisk "$d"
+        ESP_PART=$(pick_part "$d" "Select the EFI System Partition (ESP):") || return
+        ROOT_PART=$(pick_part "$d" "Select the partition for the btrfs ROOT (will be formatted):") || return
+        [[ $ESP_PART != "$ROOT_PART" ]] || { msgbox "ESP and root must differ."; return; }
+        if [[ $(lsblk -no FSTYPE "$ESP_PART") == vfat ]] && ! yesno "Format the existing ESP $ESP_PART?\n(No = keep it, e.g. for dual-boot)" "ESP"; then
+            FORMAT_ESP=0
+        else
+            FORMAT_ESP=1
+        fi
+    else
+        ESP_PART=""; ROOT_PART=""; FORMAT_ESP=1
+    fi
+    DISK=$d; PART_MODE=$mode
+}
+
+# ---- where packages come from: the ISO's repo, or the network
+# iso_pkg: installed in the early phases - it is on the ISO (or this ISO has no offline repo at all: then everything
+# comes from the network anyway, as before)
+iso_pkg() { [[ ! -f $REPO_DIR/revolt-repo.pkgs ]] || has_local "$1"; }
+iso_all() { local p; for p in "$@"; do iso_pkg "$p" || return 1; done; }
+src_tag() { if iso_all "$@"; then echo "[ISO]"; else echo "[online]"; fi; }
+
+cfg_kernels() {
+    local sel e k items=()
+    for e in "${BA_KERNEL_CHOICES[@]}"; do
+        k=${e%%|*}
+        items+=("$k" "$(printf '%-28s %s' "${e#*|}" "$(src_tag "$k" "$k-headers")")" \
+                "$([[ " ${KERNELS[*]} " == *" $k "* ]] && echo on || echo off)")
+    done
+    sel=$(DLG --stdout --title "Kernels" --checklist "Select kernel(s) (space = toggle).\n[ISO] = on this ISO, [online] = needs the network." 14 66 5 "${items[@]}") || return
+    # shellcheck disable=SC2206
+    sel=(${sel//\"/})
+    ((${#sel[@]})) || { msgbox "Select at least one kernel."; return; }
+    KERNELS=("${sel[@]}")
+}
+
+# GPUs on this machine -> catalogue keys of their driver sets (d1 AMD, d2 Intel, d3 NVIDIA), from /sys (no pciutils needed)
+detect_gpu_drivers() {
+    local d c v
+    for d in /sys/bus/pci/devices/*; do
+        c=$(cat "$d/class" 2>/dev/null) || continue
+        [[ $c == 0x03* ]] || continue
+        v=$(cat "$d/vendor" 2>/dev/null)
+        case $v in
+            0x1002) echo d1 ;;
+            0x8086) echo d2 ;;
+            0x10de) echo d3 ;;
+        esac
+    done | sort -u
+}
+
+# catalogue key -> its packages
+choice_pkgs() {
+    local key=$1 i=${1:1} e
+    case $key in
+        d*) e=${BA_DRIVER_CHOICES[i - 1]:-} ;;
+        a*) e=${BA_EXTRA_CHOICES[i - 1]:-} ;;
+    esac
+    [[ -n $e ]] && ba_choice_pkgs "$e"
+    return 0
+}
+# all additional packages: catalogue picks + typed ones (one per line, unique)
+extra_pkgs() {
+    local k x; local -a typed
+    for k in "${EXTRA_SEL[@]}"; do choice_pkgs "$k"; done
+    read -ra typed <<<"$EXTRA_PKGS"
+    for x in "${typed[@]}"; do echo "$x"; done
+} 2>/dev/null
+extra_summary() {
+    local n; n=$(extra_pkgs | sort -u | grep -c .) || true
+    ((n)) && echo "$n packages" || echo none
+}
+
+cfg_extra() {
+    local items=() i e key sel x pk
+    for i in "${!BA_DRIVER_CHOICES[@]}"; do
+        e=${BA_DRIVER_CHOICES[i]}; key=d$((i + 1))
+        mapfile -t pk < <(ba_choice_pkgs "$e")
+        items+=("$key" "$(printf '%-48s %s' "${e#*|}" "$(src_tag "${pk[@]}")")" "$([[ " ${EXTRA_SEL[*]} " == *" $key "* ]] && echo on || echo off)")
+    done
+    for i in "${!BA_EXTRA_CHOICES[@]}"; do
+        e=${BA_EXTRA_CHOICES[i]}; key=a$((i + 1))
+        mapfile -t pk < <(ba_choice_pkgs "$e")
+        items+=("$key" "$(printf '%-48s %s' "${e#*|}" "$(src_tag "${pk[@]}")")" "$([[ " ${EXTRA_SEL[*]} " == *" $key "* ]] && echo on || echo off)")
+    done
+    sel=$(DLG --stdout --title "Additional packages" --checklist \
+"Pick what to install (space = toggle). d* = graphics drivers (pre-ticked for the GPUs found here).
+[ISO] = on this ISO, [online] = downloaded during the installation." 24 90 16 "${items[@]}") || return
+    # shellcheck disable=SC2206
+    EXTRA_SEL=(${sel//\"/})
+    x=$(input "Additional packages" "More packages (space separated, any enabled repo - from the network if not on the ISO):" "$EXTRA_PKGS") || return
+    if valid_pkg_list "$x"; then EXTRA_PKGS=$x
+    else msgbox "Invalid package name. Allowed: letters, digits and @ . _ + - (no leading dash)."; fi
+}
+
+cfg_timezone() {
+    local regions=() r cities=() c
+    while read -r r; do regions+=("$r" ""); done < <(find /usr/share/zoneinfo -mindepth 1 -maxdepth 1 -type d \
+        ! -name posix ! -name right ! -name Etc -printf '%f\n' | sort)
+    r=$(DLG --stdout --title "Timezone" --menu "Region:" 20 50 12 "${regions[@]}" UTC "") || return
+    if [[ $r == UTC ]]; then TZ_V=UTC; return; fi
+    while read -r c; do cities+=("$c" ""); done < <(find "/usr/share/zoneinfo/$r" -type f -printf '%P\n' | sort)
+    c=$(DLG --stdout --title "Timezone" --menu "City:" 20 50 12 "${cities[@]}") || return
+    TZ_V="$r/$c"
+}
+
+# exact match on the locale name (it never goes through a regex)
+# (only real locale lines count: "#xx_YY.UTF-8 UTF-8" or the uncommented form; "# comment" lines do not)
+locale_exists() { awk -v l="$1" '/^#[A-Za-z]/ { $0 = substr($0, 2) } /^[A-Za-z]/ && NF >= 2 && $1 == l { f = 1 } END { exit !f }' /etc/locale.gen; }
+
+# package names: split WITHOUT globbing, each token must look like a package name (never an option)
+valid_pkg_list() {
+    local -a words; local w
+    read -ra words <<<"$1"
+    for w in "${words[@]}"; do
+        [[ $w =~ ^[A-Za-z0-9@][A-Za-z0-9@._+-]*$ ]] || return 1
+    done
+}
+
+cfg_locale() {
+    local l k
+    l=$(input "Locale" "Locale (must exist in /etc/locale.gen):" "$LOCALE_V") || return
+    locale_exists "$l" || { msgbox "Unknown locale: $l"; return; }
+    k=$(input "Keymap" "Console keymap (e.g. us, pl, de-latin1):" "$KEYMAP_V") || return
+    [[ $k =~ ^[A-Za-z0-9._@-]+$ ]] || { msgbox "Invalid keymap name: $k"; return; }
+    grep -q . < <(find /usr/share/kbd/keymaps -name "$k.map*" 2>/dev/null) || { msgbox "Unknown keymap: $k"; return; }
+    LOCALE_V=$l; KEYMAP_V=$k
+    loadkeys "$k" 2>/dev/null || true
+}
+
+cfg_user() {
+    local u p
+    u=$(input "User account" "Username (lowercase):" "$USER_NAME") || return
+    [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { msgbox "Invalid username."; return; }
+    [[ $u != root ]] || { msgbox "Pick a regular user (root is configured separately)."; return; }
+    p=$(password "Password for $u") || return
+    USER_NAME=$u; USER_PW=$p
+}
+
+# ---------------------------------------------------------------- main menu
+status() { [[ -n $1 ]] && echo "$1" || echo "(not set)"; }
+
+cfg_gui() {
+    if DLG --title "Graphical stuff (EXPERIMENTAL)" --defaultno --yesno \
+"Install the graphical stack?\n
+  - SDDM (theme: sddm-slice), enabled at boot
+  - Hyprland + illogical-impulse (end-4) + end4-pC
+  - your hypr config on top of it
+  - kitty, dolphin, brave, Hyprland plugins (all from the ISO)\n
+This is experimental. Choose No for the plain console system." 17 66; then
+        GUI=1
+    else
+        GUI=0
+    fi
+}
+
+main_menu() {
+    local choice disk_s gui_s net_s upd_s
+    while :; do
+        if [[ -z $DISK ]]; then disk_s="(not set)"
+        elif [[ $PART_MODE == auto ]]; then disk_s="auto: $DISK"
+        else disk_s="manual: $ESP_PART + $ROOT_PART"; fi
+        ((GUI)) && gui_s=Yes || gui_s=No
+        if ((NET)); then net_s=online; elif ((BA_OFFLINE_BASE)); then net_s="offline (install from the ISO)"; else net_s=offline; fi
+        if ((!NET)); then upd_s="- (offline)"; elif ((UPGRADE)); then upd_s=Yes; else upd_s=No; fi
+        choice=$(DLG --stdout --title "Revolt" --cancel-label "Abort" --menu \
+            "Configure the installation, then choose >> Install." 21 76 13 \
+            1 "Hostname              [$HOSTNAME_V]" \
+            2 "Disk configuration    [$disk_s]" \
+            3 "Kernels               [${KERNELS[*]}]" \
+            4 "Root password         [$([[ -n $ROOT_PW ]] && echo set || echo '(not set)')]" \
+            5 "User account          [$(status "$USER_NAME")]" \
+            6 "Timezone              [$TZ_V]" \
+            7 "Locale / keymap       [$LOCALE_V / $KEYMAP_V]" \
+            8 "Additional packages   [$(extra_summary)]" \
+            9 "Install graphical stuff (EXPERIMENTAL)  [$gui_s]" \
+            n "Network               [$net_s]" \
+            u "Update at the end     [$upd_s]" \
+            i ">> Install" \
+            0 "Abort") || { clear; exit 0; }
+        case $choice in
+            1) local h; h=$(input "Hostname" "Hostname:" "$HOSTNAME_V") && [[ $h =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] && HOSTNAME_V=$h ;;
+            2) cfg_disk ;;
+            3) cfg_kernels ;;
+            4) local p; p=$(password "Root password") && ROOT_PW=$p ;;
+            5) cfg_user ;;
+            6) cfg_timezone ;;
+            7) cfg_locale ;;
+            8) cfg_extra ;;
+            9) cfg_gui ;;
+            n) nmtui; net_check ;;
+            u) if ((NET)); then UPGRADE=$((!UPGRADE)); else msgbox "Offline: the packages from the ISO are installed.\nUpdate later with: revolt update"; fi ;;
+            i) validate && return 0 ;;
+            0) clear; exit 0 ;;
+        esac
+    done
+}
+
+validate() {
+    local miss=()
+    [[ -n $DISK ]]      || miss+=("disk")
+    [[ -n $ROOT_PW ]]   || miss+=("root password")
+    [[ -n $USER_NAME ]] || miss+=("user account")
+    if ((${#miss[@]})); then msgbox "Still missing: ${miss[*]}"; return 1; fi
+    if ((!NET)); then   # offline: what is not on the ISO needs the network - or is left out
+        ((BA_OFFLINE_BASE)) || { msgbox "No network and no complete offline repo on this ISO.\nConfigure the network first."; return 1; }
+        if ((GUI && !BA_OFFLINE_GUI)); then
+            msgbox "The graphical option needs the network on this ISO\n(missing: ${BA_OFFLINE_MISSING:-?}).\nConnect to the network or disable it."; return 1
+        fi
+        local k x off_k=() off_x=() keep_k=() choice
+        for k in "${KERNELS[@]}"; do if iso_all "$k" "$k-headers"; then keep_k+=("$k"); else off_k+=("$k"); fi; done
+        while read -r x; do [[ -n $x ]] && ! iso_pkg "$x" && off_x+=("$x"); done < <(extra_pkgs | sort -u)
+        if ((${#off_k[@]} + ${#off_x[@]})); then
+            choice=$(DLG --stdout --title "Not on this ISO" --menu "These need the network:\n\n${off_k[*]:+Kernels:  ${off_k[*]}\n}${off_x[*]:+Packages: ${off_x[*]}\n}" 16 76 3 \
+                n "Configure the network (nmtui), then install them" \
+                s "Skip them (install the rest offline)" \
+                b "Back to the menu") || return 1
+            case $choice in
+                n) nmtui; net_check; ((NET)) || { msgbox "Still offline."; return 1; } ;;
+                s) ((${#keep_k[@]})) || { msgbox "None of the selected kernels is on the ISO - select one marked [ISO]."; return 1; }
+                   KERNELS=("${keep_k[@]}")
+                   SKIP_PKGS=" ${off_x[*]} " ;;
+                *) return 1 ;;
+            esac
+        fi
+    fi
+    local summary="Disk:     $DISK ($PART_MODE)\nHostname: $HOSTNAME_V\nKernels:  ${KERNELS[*]}\nUser:     $USER_NAME\nTimezone: $TZ_V\nLocale:   $LOCALE_V / $KEYMAP_V"
+    ((GUI)) && summary+="\nGraphical: Yes (EXPERIMENTAL: SDDM, Hyprland, illogical-impulse, end4-pC, kitty, dolphin, brave)"
+    local nx k p net_list=(); nx=$(extra_pkgs | sort -u | grep -c .) || true
+    ((nx)) && summary+="\nExtra:    $nx packages ($(extra_summary))"
+    for k in "${KERNELS[@]}"; do iso_all "$k" "$k-headers" || net_list+=("$k"); done
+    while read -r p; do [[ -n $p && $SKIP_PKGS != *" $p "* ]] && ! iso_pkg "$p" && net_list+=("$p"); done < <(extra_pkgs | sort -u)
+    ((${#net_list[@]})) && summary+="\nOnline:   ${net_list[*]:0:8}$( ((${#net_list[@]} > 8)) && echo " (+$((${#net_list[@]} - 8)) more)")"
+    if ((NET)); then summary+="\nNetwork:  online$( ((UPGRADE)) && echo ', update to the newest packages at the end')"
+    else summary+="\nNetwork:  offline (everything from the ISO)"; fi
+    if [[ $PART_MODE == auto ]]; then
+        summary+="\n\n!! ALL DATA ON $DISK WILL BE DESTROYED (blkdiscard + new GPT) !!"
+    else
+        summary+="\n\n!! $ROOT_PART WILL BE FORMATTED !!"
+    fi
+    DLG --title "Final confirmation" --defaultno --yesno "$summary\n\nProceed?" 20 76
+}
+
+# ---------------------------------------------------------------- install phases
+phase_disk() {
+    msg "Preparing disk"
+    umount -R "$MNT" 2>/dev/null || true
+    swapoff -a 2>/dev/null || true
+    if [[ $PART_MODE == auto ]]; then
+        info "blkdiscard -fv $DISK"
+        blkdiscard -fv "$DISK" || warn "blkdiscard failed or unsupported - continuing"
+        sgdisk --zap-all "$DISK" >/dev/null
+        sgdisk -n1:0:+1G -t1:EF00 -c1:ESP \
+               -n2:0:0   -t2:8300 "-c2:Revolt" "$DISK" || die "partitioning failed"
+        partprobe "$DISK"; udevadm settle
+        ESP_PART=$(part "$DISK" 1); ROOT_PART=$(part "$DISK" 2)
+        FORMAT_ESP=1
+    fi
+    ((FORMAT_ESP)) && { info "mkfs.fat $ESP_PART"; mkfs.fat -F32 -n ESP "$ESP_PART" || die "mkfs.fat failed"; }
+    info "mkfs.btrfs $ROOT_PART"
+    mkfs.btrfs -f -L BLITZART "$ROOT_PART" || die "mkfs.btrfs failed"
+
+    mkdir -p "$MNT"
+    mount "$ROOT_PART" "$MNT" || die "mount failed"
+    local sv
+    for sv in @ @snapshots @pkg; do btrfs subvolume create "$MNT/$sv" || die "subvolume $sv failed"; done
+    umount "$MNT"
+
+    mount -o "$BTRFS_OPTS,subvol=@" "$ROOT_PART" "$MNT"
+    mkdir -p "$MNT/boot/efi" "$MNT/.snapshots" "$MNT/var/cache/pacman/pkg"
+    mount -o "$BTRFS_OPTS,subvol=@snapshots" "$ROOT_PART" "$MNT/.snapshots"
+    mount -o "$BTRFS_OPTS,subvol=@pkg"       "$ROOT_PART" "$MNT/var/cache/pacman/pkg"
+    mount "$ESP_PART" "$MNT/boot/efi" || die "cannot mount ESP"
+    chmod 750 "$MNT/.snapshots"
+}
+
+write_install_conf() { # pacman.conf used by basestrap: the ISO's repo first, then (with network) artix + arch
+    local f=$1
+    {
+        cat <<'EOF'
+[options]
+HoldPkg      = pacman glibc
+Architecture = auto
+Color
+ILoveCandy
+CheckSpace
+VerbosePkgLists
+ParallelDownloads = 5
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+
+EOF
+        if [[ -f $REPO_DIR/revolt-local.db.tar.zst || -f $REPO_DIR/revolt-local.db ]]; then
+            printf '[revolt-local]\nSigLevel = Required DatabaseOptional\nServer = file://%s\n\n' "$REPO_DIR"
+        fi
+        ((NET)) || return 0   # offline: the ISO's repo only (an unreachable mirror would fail the sync)
+        cat <<'EOF'
+[system]
+Include = /etc/pacman.d/mirrorlist
+
+[world]
+Include = /etc/pacman.d/mirrorlist
+
+[galaxy]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist-arch
+
+[multilib]
+Include = /etc/pacman.d/mirrorlist-arch
+EOF
+    } >"$f"
+    return 0
+}
+
+# The live keyring: artix + archlinux, and the keyrings build-iso shipped (chaotic-aur, blackarch, the Revolt key that
+# signed the packages built for this ISO). basestrap copies it into the new system.
+live_keyrings() {
+    local k ks=(artix archlinux)
+    for k in chaotic blackarch revolt; do [[ -f /usr/share/pacman/keyrings/$k.gpg ]] && ks+=("$k"); done
+    pacman-key --init >/dev/null 2>&1 || true
+    pacman-key --populate "${ks[@]}" >/dev/null 2>&1 || warn "keyring populate reported problems"
+    info "keyrings: ${ks[*]}"
+}
+
+# ---- installing into the target: `tpac pkg...` = pacman -S inside the new system with the ISO's repo FIRST
+# (bind-mounted at $TREPO) and, with network, the system's own repos after it. Used by every phase until the final
+# upgrade; after it, plain `ach pacman` is used (the ISO's older packages must not downgrade anything).
+tpac_conf() {
+    local conf=$MNT/etc/pacman.d/revolt-install.conf sec=""
+    if [[ -f $REPO_DIR/revolt-local.db.tar.zst ]]; then
+        mkdir -p "$MNT$TREPO"
+        mountpoint -q "$MNT$TREPO" || mount --bind "$REPO_DIR" "$MNT$TREPO" || warn "cannot expose the ISO's repo to the new system"
+        sec=$(printf '[revolt-local]\nSigLevel = Required DatabaseOptional\nServer = file://%s\n' "$TREPO")
+    fi
+    if ((NET)); then
+        awk -v sec="$sec" '!d && /^\[/ && $0 != "[options]" { if (sec != "") printf "%s\n\n", sec; d = 1 } { print }' "$MNT/etc/pacman.conf" >"$conf"
+    else
+        awk '/^\[/ && $0 != "[options]" { exit } { print }' "$MNT/etc/pacman.conf" >"$conf"
+        printf '%s\n' "$sec" >>"$conf"
+    fi
+}
+tpac() {
+    tpac_conf
+    ach pacman --config /etc/pacman.d/revolt-install.conf -Sy --noconfirm --needed "$@"
+}
+# tpac_each pkg...: one transaction; if that fails, package by package, so one missing/broken package does not take
+# the others with it. Returns 1 if anything was left out (warned).
+tpac_each() {
+    local -a want=() gone=(); local p bad=()
+    for p in "$@"; do if ((NET)) || iso_pkg "$p"; then want+=("$p"); else gone+=("$p"); fi; done
+    ((${#gone[@]})) && warn "not on the ISO and offline - left out: ${gone[*]}"
+    set -- "${want[@]}"
+    (($#)) || return 0
+    tpac "$@" && return 0
+    warn "installing ${#} packages together failed - trying them one by one"
+    for p in "$@"; do tpac "$p" >/dev/null 2>&1 || bad+=("$p"); done
+    ((${#bad[@]})) || return 0
+    warn "could not install: ${bad[*]}"
+    return 1
+}
+tpac_done() {
+    rm -f "$MNT/etc/pacman.d/revolt-install.conf" "$MNT"/var/lib/pacman/sync/revolt-local.*
+    mountpoint -q "$MNT$TREPO" && umount "$MNT$TREPO"
+    rmdir "$MNT$TREPO" "$MNT/opt/revolt-os" 2>/dev/null
+    return 0
+}
+
+phase_base() {
+    msg "Preparing keyrings"
+    live_keyrings
+
+    write_install_conf "$PACCONF"
+    # kernels on the ISO now; the others (network) after the final update, in phase_online
+    local pkgs=("${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}") k
+    for k in "${KERNELS[@]}"; do
+        if iso_all "$k" "$k-headers"; then pkgs+=("$k" "$k-headers")   # headers: DKMS needs them
+        else ONLINE_PKGS+=("$k" "$k-headers"); fi
+    done
+    msg "Installing base system (${#pkgs[@]} packages)"
+    basestrap -C "$PACCONF" "$MNT" "${pkgs[@]}" || die "basestrap failed"
+
+    msg "Generating fstab"
+    fstabgen -U "$MNT" >"$MNT/etc/fstab"
+    # root must NOT carry subvol=/subvolid= so that booting a snapshot (rootflags=...) works
+    awk 'BEGIN{OFS="\t"} $2=="/" && $3=="btrfs" { n=split($4,o,","); s=""; for(i=1;i<=n;i++) if (o[i] !~ /^subvol(id)?=/) s=s (s?",":"") o[i]; $4=s } {print}' \
+        "$MNT/etc/fstab" >"$MNT/etc/fstab.new" && mv "$MNT/etc/fstab.new" "$MNT/etc/fstab"
+}
+
+enable_svc() {
+    local s=$1
+    # dinit resolves boot.d entries by NAME through its service dirs, so the unit may live in /usr/lib/dinit.d
+    if [[ -e $MNT/etc/dinit.d/$s || -e $MNT/usr/lib/dinit.d/$s || -e $MNT/usr/local/lib/dinit.d/$s ]]; then
+        mkdir -p "$MNT/etc/dinit.d/boot.d"
+        ln -sf "../$s" "$MNT/etc/dinit.d/boot.d/$s"
+        info "enabled service: $s"
+    else
+        warn "service '$s' not found in /etc/dinit.d - skipped"
+    fi
+}
+
+phase_configure() {
+    msg "Configuring system"
+    # --- pacman.conf (final): artix + arch + chaotic-aur + blackarch
+    install -Dm644 /etc/pacman.d/mirrorlist "$MNT/etc/pacman.d/mirrorlist" 2>/dev/null || true
+    [[ -f /etc/pacman.d/mirrorlist-arch ]] && install -Dm644 /etc/pacman.d/mirrorlist-arch "$MNT/etc/pacman.d/mirrorlist-arch"
+    cat >"$MNT/etc/pacman.conf" <<'EOF'
+[options]
+HoldPkg      = pacman glibc
+Architecture = auto
+Color
+ILoveCandy
+CheckSpace
+VerbosePkgLists
+ParallelDownloads = 5
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+
+[system]
+Include = /etc/pacman.d/mirrorlist
+
+[world]
+Include = /etc/pacman.d/mirrorlist
+
+[galaxy]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist-arch
+
+[multilib]
+Include = /etc/pacman.d/mirrorlist-arch
+EOF
+
+    # --- identity
+    echo "$HOSTNAME_V" >"$MNT/etc/hostname"
+    cat >"$MNT/etc/hosts" <<EOF
+127.0.0.1   localhost
+::1         localhost
+127.0.1.1   $HOSTNAME_V.localdomain $HOSTNAME_V
+EOF
+    ln -sf "/usr/share/zoneinfo/$TZ_V" "$MNT/etc/localtime"
+    ach hwclock --systohc 2>/dev/null || true
+    awk -v l="$LOCALE_V" '
+        /^#[A-Za-z]/ { t = substr($0, 2); split(t, a, " "); if (a[1] == l || a[1] == "en_US.UTF-8") { print t; next } }
+        { print }' "$MNT/etc/locale.gen" >"$MNT/etc/locale.gen.new" && mv "$MNT/etc/locale.gen.new" "$MNT/etc/locale.gen"
+    ach locale-gen >/dev/null
+    echo "LANG=$LOCALE_V" >"$MNT/etc/locale.conf"
+    echo "KEYMAP=$KEYMAP_V" >"$MNT/etc/vconsole.conf"
+
+    # --- branding
+    install -Dm755 "$SHARE/revolt-brand" "$MNT/usr/local/bin/revolt-brand"
+    install -Dm644 "$SHARE/revolt-os-release.hook" "$MNT/etc/pacman.d/hooks/revolt-os-release.hook"
+    ach /usr/local/bin/revolt-brand
+    printf '\n  BlitzArt Revolt\n\n' >"$MNT/etc/motd"
+
+    # --- users
+    msg "Creating users"
+    echo "root:$ROOT_PW" | ach chpasswd
+    ach useradd -m -G wheel,audio,video,storage,input,optical -s /usr/bin/zsh "$USER_NAME" || die "useradd failed"
+    echo "$USER_NAME:$USER_PW" | ach chpasswd
+    install -Dm440 /dev/stdin "$MNT/etc/sudoers.d/10-wheel" <<<'%wheel ALL=(ALL:ALL) ALL'
+    ach chsh -s /usr/bin/zsh root
+
+    # --- dots (from the ISO, no download)
+    msg "Copying configs"
+    revolt_apply_dots "$MNT/etc/skel"
+    revolt_apply_dots "$MNT/root"
+    revolt_apply_dots "$MNT/home/$USER_NAME"
+    revolt_personalize "$MNT/home/$USER_NAME" "$USER_NAME" "$(ach getent passwd "$USER_NAME" | cut -d: -f6)"
+    revolt_personalize "$MNT/root" root /root
+    # --- per-user dinit services (pipewire & co): boot.d entries for the user and for /etc/skel
+    local home svc udir
+    for home in "$MNT/etc/skel" "$MNT/home/$USER_NAME"; do
+        mkdir -p "$home/.config/dinit.d/boot.d"
+        for svc in "${BA_USER_SERVICES[@]}"; do
+            udir=""
+            for d in /etc/dinit.d/user /usr/lib/dinit.d/user /usr/local/lib/dinit.d/user; do
+                [[ -e $MNT$d/$svc ]] && { udir=$d; break; }
+            done
+            [[ -n $udir ]] || { warn "user service '$svc' not found (is ${svc}-dinit installed?)"; continue; }
+            ln -sfn "$udir/$svc" "$home/.config/dinit.d/boot.d/$svc"
+            info "enabled user service: $svc"
+        done
+    done
+    ach chown -R "$USER_NAME:$USER_NAME" "/home/$USER_NAME"
+
+    # --- revolt toolbox
+    install -Dm755 /usr/local/bin/revolt "$MNT/usr/local/bin/revolt"
+
+    # --- snapper (config name 'root', as revolt expects) + cleanup
+    msg "Configuring snapper / grub-btrfs"
+    install -Dm644 "$MNT/usr/share/snapper/config-templates/default" "$MNT/etc/snapper/configs/root"
+    sed -i -E \
+        -e 's|^SUBVOLUME=.*|SUBVOLUME="/"|' \
+        -e 's|^FSTYPE=.*|FSTYPE="btrfs"|' \
+        -e 's|^QGROUP=.*|QGROUP=""|' \
+        -e 's|^ALLOW_GROUPS=.*|ALLOW_GROUPS="wheel"|' \
+        -e 's|^SYNC_ACL=.*|SYNC_ACL="yes"|' \
+        -e 's|^TIMELINE_CREATE=.*|TIMELINE_CREATE="no"|' \
+        -e 's|^NUMBER_CLEANUP=.*|NUMBER_CLEANUP="yes"|' \
+        -e 's|^NUMBER_LIMIT=.*|NUMBER_LIMIT="50"|' \
+        -e 's|^NUMBER_LIMIT_IMPORTANT=.*|NUMBER_LIMIT_IMPORTANT="10"|' \
+        "$MNT/etc/snapper/configs/root"
+    mkdir -p "$MNT/etc/conf.d"
+    echo 'SNAPPER_CONFIGS="root"' >"$MNT/etc/conf.d/snapper"
+    mkdir -p "$MNT/etc/cron.daily"
+    printf '#!/bin/sh\nsnapper --no-dbus -c root cleanup number >/dev/null 2>&1\n' >"$MNT/etc/cron.daily/snapper-cleanup"
+    chmod 755 "$MNT/etc/cron.daily/snapper-cleanup"
+
+    install -Dm755 "$SHARE/revolt-grub-btrfsd" "$MNT/usr/local/bin/revolt-grub-btrfsd"
+    install -Dm644 "$SHARE/grub-btrfsd.dinit" "$MNT/etc/dinit.d/grub-btrfsd"
+
+    # --- services
+    local s
+    for s in dbus elogind NetworkManager acpid cronie chronyd grub-btrfsd; do enable_svc "$s"; done
+    # dinit-user-spawn: its package enables it by a pacman hook; only link it when a service file of that name exists
+    if compgen -G "$MNT/etc/dinit.d/boot.d/*user-spawn*" >/dev/null; then info "dinit-user-spawn: enabled by its package"
+    elif [[ -e $MNT/etc/dinit.d/dinit-user-spawn || -e $MNT/usr/lib/dinit.d/dinit-user-spawn ]]; then enable_svc dinit-user-spawn
+    else info "dinit-user-spawn: no service file (the package starts it itself)"; fi
+}
+
+# BlackArch, following https://blackarch.org/strap.sh: download blackarch-keyring and its signature, verify the
+# signature against the trusted signer keys, install the keyring and `pacman-key --populate blackarch`; the repo is
+# added only afterwards, with the DEFAULT SigLevel. Its packages are signed by several developer keys, which is what
+# the keyring provides - locally signing a single master key is not enough ("wrong key" errors).
+# Signers: KEYRING_SIGNERS of strap.sh ("keep in sync with blackarch-trusted").
+readonly BLACKARCH_SIGNERS="8F9A9793CB8591147C2EC70566E0CDBD1E01F333
+A0917C4147A37007CB54C1CFD295AA940EFDDF62
+4345771566D76038C7FEB43863EC0ADBEA87E4E3
+F9A6E68A711354D84A9B91637533BAFE69A25079"
+
+setup_blackarch() {
+    local script=$MNT/root/.revolt-blackarch.sh rc
+    cat >"$script" <<'EOF'
+#!/bin/sh
+set -e
+ARCH=$(uname -m)
+repo="https://blackarch.org/blackarch/blackarch/os/$ARCH"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; cd "$tmp"
+curl -sfL -O "$repo/blackarch.db"
+PKG=$(bsdtar -xOf blackarch.db 'blackarch-keyring-*/desc' 2>/dev/null | awk '/^%FILENAME%$/ { getline; print; exit }')
+[ -n "$PKG" ] || { echo "blackarch-keyring not found in the repository database"; exit 1; }
+curl -sfL -O "$repo/$PKG"
+curl -sfL -O "$repo/$PKG.sig"
+# verify the signature in a throwaway keyring
+export GNUPGHOME="$tmp/gnupg"; mkdir -m 700 "$GNUPGHOME"
+for fpr in $BA_SIGNERS; do
+    for ks in keyserver.ubuntu.com hkps://keyserver.ubuntu.com:443 hkps://pgp.mit.edu; do
+        gpg --keyserver "$ks" --recv-keys "$fpr" >/dev/null 2>&1 && break
+    done
+done
+status=$(gpg --status-fd 1 --verify "$PKG.sig" "$PKG" 2>/dev/null || true)
+signer=$(printf '%s\n' "$status" | awk '$2 == "VALIDSIG" { print $NF }')
+gpgconf --kill all 2>/dev/null || true
+unset GNUPGHOME
+[ -n "$signer" ] || { echo "invalid signature on $PKG"; exit 1; }
+ok=0; for t in $BA_SIGNERS; do [ "$t" = "$signer" ] && ok=1; done
+[ "$ok" = 1 ] || { echo "$PKG is signed by an untrusted key: $signer"; exit 1; }
+# install the keyring
+mkdir pkg
+bsdtar -xf "$PKG" -C pkg usr/share/pacman/keyrings
+cp pkg/usr/share/pacman/keyrings/* /usr/share/pacman/keyrings/
+pacman-key --populate blackarch
+pacman -U --noconfirm --overwrite '/usr/share/pacman/keyrings/blackarch*' "$PKG"
+curl -sfL https://blackarch.org/blackarch-mirrorlist -o /etc/pacman.d/blackarch-mirrorlist
+EOF
+    chmod 700 "$script"
+    ach env BA_SIGNERS="$BLACKARCH_SIGNERS" sh /root/.revolt-blackarch.sh
+    rc=$?
+    rm -f "$script"
+    return $rc
+}
+
+# chaotic-aur + blackarch (+ paru). Offline: keyrings and mirrorlists are packages in the ISO's repo, verified with the
+# keyrings build-iso shipped. Without them (an ISO built with --no-offline-repo) the online way is used.
+phase_repos() {
+    msg "Adding chaotic-aur and blackarch"
+    local k p ks=(artix archlinux) local_pkgs=()
+    for p in "${BA_REPO_KEYRING_PKGS[@]}"; do has_local "$p" && local_pkgs+=("$p"); done
+    if ((${#local_pkgs[@]})); then
+        tpac "${local_pkgs[@]}" || warn "could not install ${local_pkgs[*]} from the ISO"
+    fi
+    for k in chaotic blackarch revolt; do [[ -f $MNT/usr/share/pacman/keyrings/$k.gpg ]] && ks+=("$k"); done
+    ach pacman-key --init >/dev/null 2>&1
+    ach pacman-key --populate "${ks[@]}" >/dev/null 2>&1 || warn "pacman-key --populate ${ks[*]} reported problems"
+
+    # chaotic-aur
+    if [[ -f $MNT/etc/pacman.d/chaotic-mirrorlist && -f $MNT/usr/share/pacman/keyrings/chaotic.gpg ]]; then
+        :
+    elif ((NET)) && ach pacman-key --recv-key 3056513887B78AEB --keyserver keyserver.ubuntu.com \
+       && ach pacman-key --lsign-key 3056513887B78AEB \
+       && ach pacman -U --noconfirm \
+            https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst \
+            https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst; then
+        :
+    else
+        warn "chaotic-aur setup failed - add it later"
+    fi
+    # (the Server line after the Include is only a fallback, should every mirror in the list be commented out)
+    [[ -f $MNT/etc/pacman.d/chaotic-mirrorlist ]] \
+        && printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\nServer = https://cdn-mirror.chaotic.cx/$repo/$arch\n' >>"$MNT/etc/pacman.conf"
+
+    # blackarch: keyring first, then the repo with the default SigLevel (the way its strap.sh does it)
+    local bam
+    bam=$(ach pacman -Qlq blackarch-mirrorlist 2>/dev/null | grep -m1 '^/etc/pacman\.d/..*') || bam=/etc/pacman.d/blackarch-mirrorlist
+    if [[ -f $MNT$bam && -f $MNT/usr/share/pacman/keyrings/blackarch.gpg ]] \
+       || { ((NET)) && setup_blackarch; }; then
+        printf '\n[blackarch]\nInclude = %s\nServer = https://blackarch.org/blackarch/$repo/os/$arch\n' "$bam" >>"$MNT/etc/pacman.conf"
+    else
+        warn "blackarch setup failed - the repo was NOT added (see https://blackarch.org/strap.sh to add it later)"
+    fi
+
+    tpac "${BA_REPO_PKGS[@]}" || warn "not installed: ${BA_REPO_PKGS[*]}"
+}
+
+# Optional, near the END (with network only): the ISO's packages are older than the mirrors; installing all of them
+# first and upgrading once afterwards never mixes old and new libraries (no partial upgrade).
+UPGRADED=0
+phase_upgrade() {
+    if ((!NET)); then info "offline: keeping the ISO's packages (update later: revolt update)"; return 0; fi
+    if ((!UPGRADE)); then info "update disabled in the menu (later: revolt update)"; return 0; fi
+    tpac_done
+    ach pacman -Syu --noconfirm && UPGRADED=1 || warn "pacman -Syu failed - run 'revolt update' after the first boot"
+}
+
+# Additional packages, part 1 (before the update): everything that is on the ISO. The rest goes to phase_online.
+ONLINE_PKGS=()
+phase_extra() {
+    local -a iso=() x
+    mapfile -t x < <(extra_pkgs | sort -u)
+    local p
+    for p in "${x[@]}"; do
+        [[ -n $p ]] || continue
+        if [[ $SKIP_PKGS == *" $p "* ]]; then info "skipped (not on the ISO, offline): $p"
+        elif iso_pkg "$p"; then iso+=("$p")
+        else ONLINE_PKGS+=("$p"); fi
+    done
+    ((${#iso[@]})) || { info "nothing from the ISO"; return 0; }
+    info "${#iso[@]} packages from the ISO"
+    tpac_each "${iso[@]}" || true
+}
+
+# Part 2 (after the update): kernels and packages that are not on the ISO, from the network
+phase_online() {
+    ((${#ONLINE_PKGS[@]})) || { info "everything came from the ISO"; return 0; }
+    if ((!NET)); then warn "not installed (not on the ISO, no network): ${ONLINE_PKGS[*]}"; return 0; fi
+    info "from the network: ${ONLINE_PKGS[*]}"
+    local p ok=1
+    if ((UPGRADED)); then ach pacman -Sy --noconfirm --needed "${ONLINE_PKGS[@]}" || ok=0
+    else tpac "${ONLINE_PKGS[@]}" || ok=0; fi
+    if ((!ok)); then
+        warn "installing them together failed - trying one by one"
+        for p in "${ONLINE_PKGS[@]}"; do
+            if ((UPGRADED)); then ach pacman -S --noconfirm --needed "$p" >/dev/null || warn "could not install: $p"
+            else tpac "$p" >/dev/null || warn "could not install: $p"; fi
+        done
+    fi
+    # phase_boot runs mkinitcpio -P for every kernel; without any kernel the system could not boot
+    compgen -G "$MNT/boot/vmlinuz-*" >/dev/null || die "no kernel was installed (the network ones failed) - see the log"
+    return 0
+}
+
+gui_dark_theme() { # EXPERIMENTAL GUI only: dark theme for GTK, Qt6 and KDE apps
+    local u=$1 home
+    # system-wide: Qt platform theme + dark GTK (login sessions source /etc/profile.d; /etc/environment via PAM)
+    mkdir -p "$MNT/etc/profile.d"
+    cat >"$MNT/etc/profile.d/revolt-dark.sh" <<'EOF'
+export QT_QPA_PLATFORMTHEME=kde
+export GTK_THEME=Adwaita:dark
+EOF
+    printf 'QT_QPA_PLATFORMTHEME=kde\nGTK_THEME=Adwaita:dark\n' >>"$MNT/etc/environment"
+
+    # dconf system default (GTK4 / libadwaita / xdg-desktop-portal-gtk settings portal)
+    mkdir -p "$MNT/etc/dconf/profile" "$MNT/etc/dconf/db/local.d"
+    printf 'user-db:user\nsystem-db:local\n' >"$MNT/etc/dconf/profile/user"
+    cat >"$MNT/etc/dconf/db/local.d/00-revolt-dark" <<'EOF'
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+gtk-theme='Adwaita-dark'
+icon-theme='Adwaita'
+EOF
+    ach dconf update 2>/dev/null || warn "dconf update failed (GTK4 dark default may be missing)"
+
+    for home in "$MNT/etc/skel" "$MNT/home/$u"; do
+        mkdir -p "$home/.config/gtk-3.0" "$home/.config/gtk-4.0"
+        cat >"$home/.config/gtk-3.0/settings.ini" <<'EOF'
+[Settings]
+gtk-application-prefer-dark-theme=1
+gtk-theme-name=Adwaita-dark
+gtk-icon-theme-name=Adwaita
+EOF
+        cat >"$home/.config/gtk-4.0/settings.ini" <<'EOF'
+[Settings]
+gtk-application-prefer-dark-theme=1
+gtk-icon-theme-name=Adwaita
+EOF
+        # KDE apps (dolphin) read their colours from kdeglobals
+        if [[ -f $MNT/usr/share/color-schemes/BreezeDark.colors ]]; then
+            cp "$MNT/usr/share/color-schemes/BreezeDark.colors" "$home/.config/kdeglobals"
+            printf '\n[Icons]\nTheme=breeze-dark\n\n[KDE]\nwidgetStyle=Breeze\n' >>"$home/.config/kdeglobals"
+        else
+            warn "BreezeDark.colors not found - dolphin will not get the dark scheme"
+        fi
+    done
+    # Dolphin wrapper: guarantees the dark platform theme even when the session did not inherit
+    # /etc/profile.d (menu entries and keybindings call plain `dolphin`; /usr/local/bin comes first in PATH)
+    mkdir -p "$MNT/usr/local/bin"
+    cat >"$MNT/usr/local/bin/dolphin" <<'EOF'
+#!/bin/sh
+export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
+export XCURSOR_THEME="${XCURSOR_THEME:-Bibata-Modern-Classic}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+exec /usr/bin/dolphin "$@"
+EOF
+    chmod 755 "$MNT/usr/local/bin/dolphin"
+    info "dark theme configured (GTK, Qt6/KDE via plasma-integration)"
+}
+
+gui_cursor_theme() { # EXPERIMENTAL GUI only: Bibata-Modern-Classic for Wayland, X11 and XWayland
+    local u=$1 home theme=Bibata-Modern-Classic size=24 f=$SHARE/cursors/Bibata-Modern-Classic.tar.xz
+    if [[ ! -f $f ]]; then warn "cursor theme is missing from this ISO - skipped"; return 0; fi
+    mkdir -p "$MNT/usr/share/icons"
+    rm -rf "$MNT/usr/share/icons/$theme"
+    tar -xf "$f" -C "$MNT/usr/share/icons" || { warn "could not unpack the cursor theme"; return 0; }
+    chmod -R a+rX "$MNT/usr/share/icons/$theme"
+
+    # X11 / XWayland default (apps that ignore the environment)
+    mkdir -p "$MNT/usr/share/icons/default"
+    printf '[Icon Theme]\nInherits=%s\n' "$theme" >"$MNT/usr/share/icons/default/index.theme"
+
+    # Wayland compositors + X toolkits + XWayland all read XCURSOR_*
+    cat >"$MNT/etc/profile.d/revolt-cursor.sh" <<EOF
+export XCURSOR_THEME=$theme
+export XCURSOR_SIZE=$size
+EOF
+    printf 'XCURSOR_THEME=%s\nXCURSOR_SIZE=%s\n' "$theme" "$size" >>"$MNT/etc/environment"
+
+    # GTK (settings.ini) + dconf default
+    for home in "$MNT/etc/skel" "$MNT/home/$u"; do
+        for f in "$home/.config/gtk-3.0/settings.ini" "$home/.config/gtk-4.0/settings.ini"; do
+            [[ -f $f ]] && printf 'gtk-cursor-theme-name=%s\ngtk-cursor-theme-size=%s\n' "$theme" "$size" >>"$f"
+        done
+    done
+    mkdir -p "$MNT/etc/dconf/db/local.d"
+    cat >"$MNT/etc/dconf/db/local.d/01-revolt-cursor" <<EOF
+[org/gnome/desktop/interface]
+cursor-theme='$theme'
+cursor-size=$size
+EOF
+    ach dconf update 2>/dev/null || warn "dconf update failed"
+    info "cursor theme: $theme ($size)"
+}
+
+# Google Sans Flex + Patrick Hand (config.json of illogical-impulse), bundled in the ISO by build-iso (OFL)
+gui_fonts() {
+    [[ -d $SHARE/fonts ]] || { warn "no bundled fonts in this ISO (Google Sans Flex, Patrick Hand)"; return 0; }
+    install -d "$MNT/usr/share/fonts/revolt-os" "$MNT/usr/share/licenses/revolt-os-fonts"
+    install -m644 "$SHARE"/fonts/*.ttf "$MNT/usr/share/fonts/revolt-os/"
+    install -m644 "$SHARE"/fonts/OFL-*.txt "$MNT/usr/share/licenses/revolt-os-fonts/"
+    # the config names "JetBrains Mono NF"; the Nerd Fonts package calls the family "JetBrainsMono Nerd Font"
+    install -Dm644 /dev/stdin "$MNT/etc/fonts/conf.d/60-revolt-aliases.conf" <<'FCEOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <alias binding="same"><family>JetBrains Mono NF</family><accept><family>JetBrainsMono Nerd Font</family></accept></alias>
+</fontconfig>
+FCEOF
+    ach fc-cache -f >/dev/null 2>&1 || warn "fc-cache failed"
+    info "fonts: Google Sans Flex, Patrick Hand installed"
+}
+
+# warn about every font family that the user's illogical-impulse config.json names but fontconfig cannot find
+gui_check_fonts() { # $1 = user
+    local rel=/home/$1/.config/illogical-impulse/config.json fam match
+    [[ -f $MNT$rel ]] || return 0
+    ach sh -c 'command -v jq >/dev/null' || return 0
+    while IFS= read -r fam; do
+        [[ -n $fam ]] || continue
+        match=$(ach fc-match -f '%{family}' "$fam" 2>/dev/null)
+        [[ $fam == "JetBrains Mono NF" && $match == *"JetBrainsMono N"* ]] && continue   # covered by the alias in 60-revolt-aliases.conf
+        if [[ ",$match," != *",$fam,"* ]]; then
+            warn "font '$fam' (config.json) is not installed - fontconfig falls back to: ${match:-?}"
+        fi
+    done < <(ach jq -r '[paths(type == "string") as $p | select($p | map(tostring) | join(".") | test("font"; "i")) | getpath($p)] | unique[]' "$rel" 2>/dev/null)
+}
+
+phase_gui() { # EXPERIMENTAL: only runs when GUI=1; with GUI=0 the install is unchanged
+    ((GUI)) || return 0
+    msg "Installing graphical stack (EXPERIMENTAL)"
+    local u=$USER_NAME
+
+    # sddm, hyprland, kitty, dolphin, brave + deps: from the ISO's repo (+ network for what it lacks)
+    tpac_each "${BA_GUI_PKGS[@]}"
+    if ! ach pacman -Qq hyprland sddm >/dev/null 2>&1; then
+        warn "hyprland/sddm could not be installed - skipping the graphical setup"
+        GUI=0
+        return 0
+    fi
+
+    # sddm system user (in case the sysusers hook did not run in the chroot)
+    ach id sddm >/dev/null 2>&1 || ach useradd -r -M -d /var/lib/sddm -s /usr/bin/nologin -G video sddm 2>/dev/null || true
+
+    # sddm-slice theme (bundled into the ISO at build time, no download)
+    if [[ -d $SHARE/sddm-theme/sddm-slice ]]; then
+        mkdir -p "$MNT/usr/share/sddm/themes"
+        rm -rf "$MNT/usr/share/sddm/themes/sddm-slice"
+        cp -r "$SHARE/sddm-theme/sddm-slice" "$MNT/usr/share/sddm/themes/sddm-slice"
+        local md="$MNT/usr/share/sddm/themes/sddm-slice/metadata.desktop"
+        if [[ -f $md ]]; then   # force the Qt6 greeter (avoids "Library import requires a version")
+            if grep -q '^QtVersion=' "$md"; then sed -i 's/^QtVersion=.*/QtVersion=6/' "$md"
+            else sed -i -e '$a\' "$md"; echo 'QtVersion=6' >>"$md"; fi
+        fi
+        printf '[Theme]\nCurrent=sddm-slice\n' >"$MNT/etc/sddm.conf"
+        info "sddm theme: sddm-slice"
+    else
+        warn "sddm-slice theme is missing from this ISO - sddm will use its default theme"
+    fi
+    enable_svc sddm
+
+    gui_dark_theme "$u"
+    gui_cursor_theme "$u"
+    gui_fonts
+
+    ach chown -R "$u:$u" "/home/$u"
+}
+
+# ---- illogical-impulse (end-4/dots-hyprland) + end4-pC ------------------------------------------------
+
+# What ii's sdata/subcmd-install/2.setups.sh does on dinit. Its own version needs a RUNNING dinit
+# (dinitctl enable ...), which a chroot does not have, so the same effects are written directly.
+ii_dinit_setups() {
+    local u=$1 s
+    ach getent group i2c >/dev/null 2>&1 || ach groupadd i2c
+    ach usermod -aG video,i2c,input "$u"
+    # Artix (dinit) loads /etc/modules-load.d/*.conf at boot (ii writes /etc/modules-load.d/i2c-dev.conf on systemd too)
+    install -Dm644 /dev/stdin "$MNT/etc/modules-load.d/i2c-dev.conf" <<<'i2c-dev'
+    mkdir -p "$MNT/var/log/dinit" "$MNT/etc/dinit.d"
+    cat >"$MNT/etc/dinit.d/ydotool" <<'EOF'
+type = process
+command = /usr/bin/ydotoold
+logfile = /var/log/dinit/ydotool.log
+depends-on = dbus
+smooth-recovery = true
+EOF
+    for s in bluetoothd ydotool; do enable_svc "$s"; done
+}
+
+phase_ii_deps() { # EXPERIMENTAL: ii's packages - built for this ISO by build-iso (quickshell, microtex, AUR deps)
+    ((GUI)) || return 0
+    [[ -f $SHARE/dots-hyprland.tar.xz ]] || return 0
+    ((${#BA_II_PKGS[@]})) || return 0
+    msg "Installing illogical-impulse's packages ($( ((BA_II_BUILT)) && echo 'prebuilt, from the ISO' || echo 'dependencies only'))"
+    tpac_each "${BA_II_PKGS[@]}" || warn "some illogical-impulse packages are missing - ii may not work completely"
+}
+
+# ~/.local/state/quickshell/.venv: offline from the Python 3.12 + wheels build-iso made from the SAME requirements.txt,
+# otherwise (older ISO / changed requirements) the way ii does it - uv downloads Python and the wheels.
+ii_venv() {
+    local u=$1 info=$SHARE/prebuilt/python.info req=/home/$1/.cache/dots-hyprland/sdata/uv/requirements.txt
+    local PY_DIR="" PY_REQ_SHA256=""
+    # shellcheck source=/dev/null
+    [[ -f $info ]] && . "$info"
+    if [[ $PY_DIR =~ ^cpython-3\.12\.[0-9]+-linux-x86_64-gnu$ && -f $SHARE/prebuilt/python.tar.zst ]] \
+       && [[ $(sha256sum "$MNT$req" 2>/dev/null | cut -d' ' -f1) == "$PY_REQ_SHA256" ]]; then
+        info "python venv: offline (Python $PY_DIR + $(find "$SHARE/prebuilt/wheels" -name '*.whl' | wc -l) prebuilt wheels)"
+        mkdir -p "$MNT/opt/revolt-os/python"
+        tar -xf "$SHARE/prebuilt/python.tar.zst" -C "$MNT/opt/revolt-os/python" || { warn "cannot unpack Python"; return 0; }
+        rm -rf "$MNT/var/tmp/revolt-wheels"; cp -r "$SHARE/prebuilt/wheels" "$MNT/var/tmp/revolt-wheels"; chmod -R a+rX "$MNT/var/tmp/revolt-wheels"
+        ach runuser -l "$u" -c "
+            V=\$HOME/.local/state/quickshell/.venv; mkdir -p \"\$V\"
+            uv venv -q --prompt .venv \"\$V\" -p /opt/revolt-os/python/$PY_DIR/bin/python3.12 &&
+            uv pip install -q --python \"\$V/bin/python\" --offline --no-index --find-links /var/tmp/revolt-wheels -r $req
+        " || warn "the python venv could not be created (later: cd ~/.cache/dots-hyprland && ./setup install-setups)"
+        rm -rf "$MNT/var/tmp/revolt-wheels"
+        return 0
+    fi
+    ((NET)) || { warn "python venv for the shell: needs the network (later: cd ~/.cache/dots-hyprland && ./setup install-setups)"; return 0; }
+    info "python venv: online (uv downloads Python 3.12 and the wheels)"
+    ach runuser -l "$u" -c '
+        export UV_NO_MODIFY_PATH=1
+        V=$HOME/.local/state/quickshell/.venv
+        mkdir -p "$V"
+        uv venv --prompt .venv "$V" -p 3.12 || true
+        . "$V/bin/activate" && uv pip install -r "$HOME/.cache/dots-hyprland/sdata/uv/requirements.txt"
+    ' || warn "the python venv for the shell could not be created (run ii's ./setup install-setups later)"
+}
+
+readonly II_SUDOERS=zzz-revolt-install   # sorts last: in sudoers the LAST matching rule wins
+
+ii_cleanup() { rm -f "$MNT/etc/sudoers.d/$II_SUDOERS"; }
+
+# Passwordless sudo for $1 inside the new system, only while the graphical install phases run (removed by ii_cleanup).
+# NOPASSWD alone is NOT enough: `yay --sudoloop` calls `sudo -v`, and `sudo -v` demands a password even for NOPASSWD
+# rules ("sudo: a password is required", repeated forever). `!authenticate` removes that.
+install_sudo_grant() {
+    local u=$1 sf=$MNT/etc/sudoers.d/$II_SUDOERS
+    install -Dm440 /dev/stdin "$sf" <<<"Defaults:$u !authenticate
+$u ALL=(ALL:ALL) NOPASSWD: ALL"
+    if ! { visudo -c -f "$sf" >/dev/null && artix-chroot "$MNT" runuser -l "$u" -c 'sudo -n true && sudo -n -v'; }; then
+        warn "passwordless sudo does not work for $u in the new system."
+        artix-chroot "$MNT" sudo -l -U "$u" >&2 || true
+        ii_cleanup
+        return 1
+    fi
+}
+
+# which of ii's commands failed (whether you repeated or ignored them) - read from its log
+ii_failure_summary() {
+    local log=$MNT/var/log/revolt-ii.log clean n
+    [[ -f $log ]] || return 0
+    clean=$(sed 's/\x1b\[[0-9;]*m//g' "$log")
+    n=$(grep -c 'has failed\.' <<<"$clean") || true
+    ((n)) || return 0
+    warn "ii reported $n failed command(s):"
+    grep 'has failed\.' <<<"$clean" | sort | uniq -c | sort -rn | head -8 | sed 's/^/    /' >&2
+    warn "full log: /var/log/revolt-ii.log; to finish later: cd ~/.cache/dots-hyprland && ./setup install"
+}
+
+# Hyprland plugins used by the user's hypr/ config (list: hyprpm-plugins.list), managed by hyprpm.
+# build-iso already built them (headers + plugins) for the Hyprland version in the ISO: hyprpm_restore moves that state
+# to the new user. Only when Hyprland differs (the final update upgraded it) are they rebuilt here, which needs the
+# network. hyprpm is made for a RUNNING Hyprland and refuses root: revolt-hyprpm-setup runs the real hyprpm as the new
+# user against a stand-in socket (see its header); the plugins load when Hyprland starts (`hyprpm reload -n`).
+# A failure here never fails the installation: re-run `revolt-hyprpm-setup` after the first boot.
+
+# prebuilt hyprpm state -> the new user ($1). Paths inside it name the build user: rewritten.
+hyprpm_restore() {
+    local u=$1 info=$SHARE/prebuilt/hyprpm.info parent dst tmp uid gid
+    local HYPRPM_LAYOUT="" HYPRPM_STATE="" HYPRPM_HYPRLAND="" HYPRPM_UID=""
+    [[ -f $info && -f $SHARE/prebuilt/hyprpm.tar.zst ]] || return 1
+    # shellcheck source=/dev/null
+    . "$info"
+    [[ $HYPRPM_UID =~ ^[0-9]+$ && $HYPRPM_STATE =~ ^/[A-Za-z0-9/._-]+$ ]] || { warn "invalid hyprpm.info"; return 1; }
+    case $HYPRPM_LAYOUT in
+        var-cache) parent=/var/cache/hyprpm;      dst=$parent/$u ;;
+        xdg-data)  parent=/home/$u/.local/share; dst=$parent/hyprpm ;;
+        *) warn "unknown hyprpm layout '$HYPRPM_LAYOUT'"; return 1 ;;
+    esac
+    mkdir -p "$MNT$parent"; rm -rf "${MNT:?}$dst"
+    tmp=$(mktemp -d "$MNT$parent/.revolt.XXXXXX") || return 1
+    tar --numeric-owner -xf "$SHARE/prebuilt/hyprpm.tar.zst" -C "$tmp" || { rm -rf "$tmp"; warn "cannot unpack the prebuilt plugins"; return 1; }
+    mv "$tmp/$(basename "$HYPRPM_STATE")" "$MNT$dst" && rmdir "$tmp"
+    grep -rlIZ -e "$HYPRPM_STATE" -e /home/builder "$MNT$dst" 2>/dev/null \
+        | xargs -0 -r sed -i -e "s|$HYPRPM_STATE|$dst|g" -e "s|/home/builder/|/home/$u/|g"
+    uid=$(ach id -u "$u"); gid=$(ach id -g "$u")
+    find "$MNT$dst" -uid "$HYPRPM_UID" -exec chown -h "$uid:$gid" {} +
+    [[ $HYPRPM_LAYOUT == xdg-data ]] && ach chown "$u:$u" "/home/$u/.local" "/home/$u/.local/share"
+    HYPRPM_BUILT_FOR=$HYPRPM_HYPRLAND
+    return 0
+}
+
+phase_hyprpm() { # EXPERIMENTAL, graphical option only (after the final update)
+    ((GUI)) || return 0
+    local u=$USER_NAME rc mode="" now
+    install -Dm755 "$SHARE/revolt-hyprpm-setup" "$MNT/usr/local/bin/revolt-hyprpm-setup"
+    install -Dm644 "$SHARE/hyprpm-plugins.list" "$MNT/usr/local/share/revolt-os/hyprpm-plugins.list"
+    HYPRPM_BUILT_FOR=""
+    now=$(ach pacman -Q hyprland 2>/dev/null | awk '{ print $2 }')
+    if hyprpm_restore "$u"; then
+        if [[ $now == "$HYPRPM_BUILT_FOR" ]]; then
+            ach install -d -o "$u" -g "$u" "/home/$u/.local/state/revolt"
+            ach runuser -u "$u" -- touch "/home/$u/.local/state/revolt/hyprpm.ok"
+            ok "Hyprland plugins: prebuilt for Hyprland $now (hyprflow, dynamic-cursors, hy3, hyprfocus, HyprWindowShade)"
+            return 0
+        fi
+        mode=--update
+        info "Hyprland was updated ($HYPRPM_BUILT_FOR -> $now): rebuilding the plugins"
+    fi
+    if ((!NET)); then
+        warn "Hyprland plugins: not prebuilt for this Hyprland and no network. After the first boot, online, as $u: revolt-hyprpm-setup"
+        return 0
+    fi
+    msg "Building Hyprland plugins with hyprpm - this compiles, it takes a while"
+    trap ii_cleanup EXIT
+    trap 'ii_cleanup; exit 130' INT TERM
+    if ! install_sudo_grant "$u"; then
+        trap - EXIT INT TERM
+        warn "hyprpm plugins NOT installed. After the first boot, as $u: revolt-hyprpm-setup"
+        return 0
+    fi
+    mkdir -p "$MNT/var/log"; : >"$MNT/var/log/revolt-hyprpm.log"
+    artix-chroot "$MNT" runuser -l "$u" -c "revolt-hyprpm-setup $mode" 2>&1 </dev/null | tee -a "$MNT/var/log/revolt-hyprpm.log"
+    rc=${PIPESTATUS[0]}
+    ii_cleanup; trap - EXIT INT TERM
+    if ((rc != 0)); then
+        warn "some Hyprland plugins were not installed (log: /var/log/revolt-hyprpm.log on the new system)."
+        warn "after the first boot, as $u: revolt-hyprpm-setup   (it is safe to re-run)"
+    fi
+    return 0
+}
+
+phase_ii() { # EXPERIMENTAL, graphical option only (runs AFTER the full upgrade)
+    ((GUI)) || return 0
+    local u=$USER_NAME h=$MNT/home/$USER_NAME rc
+    if [[ ! -f $SHARE/dots-hyprland.tar.xz ]]; then
+        warn "dots-hyprland is missing from this ISO - skipping illogical-impulse"
+        return 0
+    fi
+    msg "Installing illogical-impulse (bundled in the ISO)"
+
+    # 3) the repo exactly where ii's own `get` script would put it (also lets you `git pull` + `./setup install` later)
+    mkdir -p "$h/.cache/dots-hyprland"
+    tar -xJf "$SHARE/dots-hyprland.tar.xz" -C "$h/.cache/dots-hyprland" \
+        || { warn "cannot unpack dots-hyprland"; return 0; }
+    ach chown -R "$u:$u" "/home/$u/.cache"
+
+    # 4) run the official installer: config files (+ with an ISO without prebuilt packages: dependencies via yay).
+    #    It is INTERACTIVE on purpose: stdin stays the terminal, so when a command fails ii's own prompt
+    #    (R = repeat, i = ignore, e = exit) waits for YOU. Auto-answering does not work: several of its prompts are
+    #    `while true` loops that only accept specific answers and would repeat forever.
+    #    Setups are replicated below (they need a running dinit). Passwordless sudo exists only while this runs.
+    trap ii_cleanup EXIT
+    trap 'ii_cleanup; exit 130' INT TERM
+    if ! install_sudo_grant "$u"; then
+        trap - EXIT INT TERM
+        warn "NOT running the ii installer. After the first boot, as $u: cd ~/.cache/dots-hyprland && ./setup install"
+        return 0
+    fi
+    mkdir -p "$MNT/var/log"; : >"$MNT/var/log/revolt-ii.log"
+    # packages built for this ISO -> ii only installs its config files (--skip-alldeps: no yay, no AUR, no network)
+    local ii_flags="--force --skip-sysupdate --skip-plasmaintg --skip-fish --skip-allsetups"
+    if ((BA_II_BUILT)); then
+        ii_flags+=" --skip-alldeps"
+    elif ((!NET)); then
+        ii_cleanup; trap - EXIT INT TERM
+        warn "this ISO has no prebuilt illogical-impulse packages and there is no network - skipped (later: cd ~/.cache/dots-hyprland && ./setup install)"
+        return 0
+    fi
+    msg "Running the illogical-impulse installer (log: /var/log/revolt-ii.log on the new system)"
+    artix-chroot "$MNT" runuser -l "$u" -c \
+        "cd ~/.cache/dots-hyprland && ./setup install $ii_flags" \
+        2>&1 | tee -a "$MNT/var/log/revolt-ii.log"
+    rc=${PIPESTATUS[0]}
+    ii_cleanup; trap - EXIT INT TERM
+    ((rc == 0)) || warn "the illogical-impulse installer exited with $rc"
+    ii_failure_summary
+
+    # 5) end4-pC AFTER ii: ii's files step rsyncs --delete over the whole ~/.config/quickshell
+    mkdir -p "$h/.config/quickshell/end4-pC"
+    tar -xJf "$SHARE/end4-pC.tar.xz" -C "$h/.config/quickshell/end4-pC" || warn "cannot unpack end4-pC"
+
+    # 6) dinit equivalents of ii's setups + the python venv
+    ii_dinit_setups "$u"
+    ii_venv "$u"
+
+    # 7) priority: the user's dots (kitty, fastfetch, eza, starship, .zshrc, hypr) are applied LAST, over ii's
+    revolt_apply_dots "$h"
+    revolt_apply_hypr "$h"
+    revolt_apply_ii_config "$h"
+    # paths of the dots' author (/home/imfl/...) -> this user's real home, in the configs just applied
+    revolt_personalize "$h" "$u" "$(ach getent passwd "$u" | cut -d: -f6)"
+    # the dots' start script (hypr/hyprstart: "check /usr/local/bin/hyprstart")
+    [[ -f $h/.config/hypr/hyprstart ]] && install -Dm755 "$h/.config/hypr/hyprstart" "$MNT/usr/local/bin/hyprstart"
+    ach chown -R "$u:$u" "/home/$u"
+    gui_check_fonts "$u"
+    info "illogical-impulse + end4-pC installed; your dots were applied on top"
+}
+
+phase_boot() {
+    msg "Enabling pacman snapshots (pre/post)"
+    install -Dm755 "$SHARE/revolt-snap" "$MNT/usr/local/bin/revolt-snap"
+    install -Dm644 "$SHARE/00-revolt-snap-pre.hook"  "$MNT/etc/pacman.d/hooks/00-revolt-snap-pre.hook"
+    install -Dm644 "$SHARE/zz-revolt-snap-post.hook" "$MNT/etc/pacman.d/hooks/zz-revolt-snap-post.hook"
+
+    msg "Installing GRUB"
+    local g="$MNT/etc/default/grub"
+    sed -i -E \
+        -e 's|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR="Revolt"|' \
+        -e 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"|' \
+        -e 's|^#?GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|' "$g"
+    grub_set() { # key value - replace (also if commented out) or append
+        if grep -qE "^#?$1=" "$g"; then sed -i -E "s|^#?$1=.*|$1=$2|" "$g"; else echo "$1=$2" >>"$g"; fi
+    }
+    grub_set GRUB_TIMEOUT -1          # menu stays until a choice is made
+    grub_set GRUB_TIMEOUT_STYLE menu  # always show the menu
+    grep -q '^GRUB_DISTRIBUTOR=' "$g" || echo 'GRUB_DISTRIBUTOR="Revolt"' >>"$g"
+    grep -q '^GRUB_DISABLE_OS_PROBER=' "$g" || echo 'GRUB_DISABLE_OS_PROBER=false' >>"$g"
+
+    ach mkinitcpio -P >/dev/null 2>&1 || warn "mkinitcpio -P reported problems"
+    # let the user tidy up the firmware boot entries BEFORE grub-install registers the new one
+    efi_cleanup
+    ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Revolt --recheck \
+        || { warn "NVRAM entry failed, installing to the removable path"; \
+             ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck || die "grub-install failed"; }
+
+    msg "Creating baseline snapshot"
+    ach snapper --no-dbus -c root create -t single -u important=yes -d "Revolt fresh install" \
+        || warn "could not create the baseline snapshot"
+
+    ach grub-mkconfig -o /boot/grub/grub.cfg || die "grub-mkconfig failed"
+}
+
+do_install() {
+    # "function|title" - the graphical phases only when chosen
+    local -a plan=("phase_disk|Disk" "phase_base|Base system" "phase_configure|Configuring the system"
+                   "phase_repos|Repositories (chaotic-aur, blackarch)")
+    ((GUI)) && plan+=("phase_gui|Graphical stack" "phase_ii_deps|illogical-impulse packages")
+    plan+=("phase_extra|Additional packages (from the ISO)" "phase_upgrade|Update to the newest packages"
+           "phase_online|Packages from the network")
+    ((GUI)) && plan+=("phase_ii|illogical-impulse" "phase_hyprpm|Hyprland plugins")
+    plan+=("phase_boot|Bootloader and snapshots")
+    local i=0 fn title t0=$SECONDS
+    for entry in "${plan[@]}"; do
+        fn=${entry%%|*}; title=${entry#*|}
+        i=$((i + 1))
+        ba_step "$i" "${#plan[@]}" "$title"
+        [[ $fn == phase_boot ]] && tpac_done   # the ISO's repo is not needed (nor wanted) in the new system any more
+        "$fn"
+    done
+    sync
+    cp "$LOG" "$MNT/var/log/revolt-install.log" 2>/dev/null || true
+    echo
+    ok "Installation finished in $(( (SECONDS - t0) / 60 )) min - $(ba_warn_count) warning(s)"
+}
+
+# ---------------------------------------------------------------- UEFI boot entries
+# `efibootmgr -v` on stdin -> one TAB-separated line per entry: num, label, path, tag
+#   tag: stale     points to a GPT partition that exists on no disk of this machine (e.g. a wiped old install)
+#        duplicate labelled Revolt / BlitzArt Revolt / BlitzArt (an older install)
+#        other     everything else (Windows, other distros, UEFI shell, PXE, USB ...)
+# $1 = the PARTUUIDs present on this machine, lower case, one per line
+# Runs BEFORE grub-install, so the entry of this installation does not exist yet and nothing has to be hidden.
+efi_entries() {
+    awk -F'\t' -v present="$1" '
+        BEGIN { n = split(present, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") have[tolower(a[i])] = 1 }
+        /^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/ {
+            num = substr($1, 5, 4); rest = substr($1, 9); sub(/^\*? */, "", rest)
+            label = rest; path = ($2 == "" ? "" : $2)
+            uuid = ""
+            if (match(path, /HD\([0-9]+,GPT,[0-9A-Fa-f-]+/)) {
+                u = substr(path, RSTART, RLENGTH); sub(/.*GPT,/, "", u); uuid = tolower(u)
+            }
+            nums[++cnt] = num; labels[cnt] = label; paths[cnt] = path; uuids[cnt] = uuid
+        }
+        END {
+            for (i = 1; i <= cnt; i++) {
+                tag = "other"
+                if (uuids[i] != "" && !(uuids[i] in have)) tag = "stale"
+                if (labels[i] == "Revolt" || labels[i] == "BlitzArt Revolt" || labels[i] == "BlitzArt") tag = "duplicate"
+                short = paths[i]
+                if (match(short, /File\([^)]*\)/)) short = substr(short, RSTART + 5, RLENGTH - 6)
+                printf "%s\t%s\t%s\t%s\n", nums[i], labels[i], short, tag
+            }
+        }'
+}
+
+# Show the firmware boot entries and let the user remove some (several / one / none). Called from phase_boot right before
+# grub-install creates the new entry. Pre-ticked: entries of a wiped disk and older Revolt entries; nothing else is ticked
+# and nothing is removed without a confirmation. do_install runs through `tee`, so the dialogs are bound to /dev/tty
+# explicitly (curses -> tty, the selection comes back through fd 3).
+efi_cleanup() {
+    have efibootmgr || return 0
+    [[ -d /sys/firmware/efi/efivars ]] || return 0
+    ( : </dev/tty ) 2>/dev/null || return 0
+    local raw present entries num label path tag
+    raw=$(efibootmgr -v 2>/dev/null) || { warn "efibootmgr could not read the boot entries - skipping"; return 0; }
+    present=$(lsblk -rno PARTUUID 2>/dev/null)
+    entries=$(efi_entries "$present" <<<"$raw")
+    local -a items=()
+    local suggested=0 total=0 state note
+    while IFS=$'\t' read -r num label path tag; do
+        [[ -n $num ]] || continue
+        total=$((total + 1))
+        state=off; note=""
+        case $tag in
+            stale)     state=on; note="[stale: its partition no longer exists] "; suggested=$((suggested + 1)) ;;
+            duplicate) state=on; note="[older Revolt install] "; suggested=$((suggested + 1)) ;;
+        esac
+        items+=("$num" "${label:0:34} ${note}${path:0:60}" "$state")
+    done <<<"$entries"
+    ((total)) || return 0
+
+    local sel
+    sel=$(DLG --output-fd 3 --separate-output --title "UEFI boot entries" --checklist \
+"The firmware lists $total boot entr$( ((total == 1)) && echo y || echo ies ). $suggested suggested for removal (ticked).
+Tick the ones to DELETE (several, one, or none) - SPACE selects, ENTER confirms.
+The new Revolt entry is created right after this step. Windows and other systems are not ticked." \
+        22 100 12 "${items[@]}" 3>&1 >/dev/tty 2>/dev/tty </dev/tty) || return 0
+    [[ -n $sel ]] || return 0
+
+    local list="" n
+    for n in $sel; do
+        [[ $n =~ ^[0-9A-Fa-f]{4}$ ]] || continue
+        list+="  Boot$n  $(awk -F'\t' -v b="Boot$n" 'index($1, b) == 1 { sub(/^Boot[0-9A-Fa-f]{4}\*? ?/, "", $1); print $1; exit }' <<<"$raw")"$'\n'
+    done
+    [[ -n $list ]] || return 0
+    yesno "Delete these boot entries from the firmware?\n\n$list\nThis cannot be undone." "Confirm" >/dev/tty 2>/dev/tty </dev/tty || return 0
+    for n in $sel; do
+        [[ $n =~ ^[0-9A-Fa-f]{4}$ ]] || continue
+        efibootmgr -b "$n" -B >/dev/null 2>&1 && info "deleted Boot$n" || warn "could not delete Boot$n"
+    done
+    return 0
+}
+
+# ---------------------------------------------------------------- main
+case "${1:-}" in
+    -h|--help) echo "Usage: revolt-install   (interactive installer for Revolt)"; exit 0 ;;
+    -V|--version) echo "revolt-install $VERSION"; exit 0 ;;
+esac
+
+preflight
+: >"$BA_WARN_LOG"
+net_check
+mapfile -t EXTRA_SEL < <(detect_gpu_drivers)   # graphics drivers for the GPUs found: pre-ticked in "Additional packages"
+welcome
+# live ISO only: show who the live users are and the password
+[[ -f /etc/revolt-live ]] && DLG --title "Live session" --msgbox "$(</etc/revolt-live)" 14 66
+net_menu
+main_menu
+clear
+ba_banner
+mkdir -p "$(dirname "$LOG")"
+set -o pipefail
+PACCONF=$(mktemp /tmp/revolt-pacman.XXXXXX.conf)   # shared by the phases that run basestrap
+do_install 2>&1 | tee -a "$LOG"
+rc=${PIPESTATUS[0]}
+rm -f "$PACCONF"
+if ((rc != 0)); then
+    rm -f "$MNT/etc/sudoers.d/$II_SUDOERS"
+    tpac_done
+    echo; warn "Installation FAILED (log: $LOG). The target is still mounted at $MNT."
+    exit "$rc"
+fi
+rm -f "$MNT/etc/sudoers.d/$II_SUDOERS"
+umount -R "$MNT" 2>/dev/null || true
+nw=$(ba_warn_count)
+done_btn=()
+((nw)) && done_btn=(--extra-button --extra-label "Warnings ($nw)")
+while :; do
+    DLG --colors --title "Done" --yes-label "Reboot" --no-label "Exit" "${done_btn[@]}" \
+        --yesno "\Zb\Z2Revolt is installed.\Zn\n\n$( ((nw)) && echo "$nw warning(s) - see them with the middle button." || echo "No warnings.")\nLog: $LOG (also /var/log/revolt-install.log on the new system)\n\nRemove the installation medium before rebooting." 13 72
+    case $? in
+        0) clear; reboot; exit 0 ;;
+        3) DLG --title "Warnings" --textbox "$BA_WARN_LOG" 22 100 ;;
+        *) break ;;
+    esac
+done
+clear

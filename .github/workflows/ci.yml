@@ -11,17 +11,17 @@ jobs:
           git diff --exit-code build-iso
       - name: syntax
         run: |
-          for f in build-iso tools/*.sh tools/build-iso.in src/data/blitz \
-                   src/profile/blitzart/live-overlay/usr/local/bin/blitzinstall \
-                   src/profile/blitzart/live-overlay/usr/lib/blitzart/*.sh \
-                   src/profile/blitzart/live-overlay/usr/share/blitzart/blitzart-hyprpm-setup; do
+          for f in build-iso tools/*.sh tools/build-iso.in src/data/revolt \
+                   src/profile/blitzart/live-overlay/usr/local/bin/revolt-install \
+                   src/profile/blitzart/live-overlay/usr/lib/revolt-os/*.sh \
+                   src/profile/blitzart/live-overlay/usr/share/revolt-os/revolt-hyprpm-setup; do
             bash -n "$f"
           done
       - name: shellcheck
         run: |
           sudo apt-get install -y shellcheck
           shellcheck -S warning tools/bundle.sh tools/update-pins.sh
-          shellcheck -S warning -s bash tools/build-iso.in src/data/blitz \
-            src/profile/blitzart/live-overlay/usr/local/bin/blitzinstall \
-            src/profile/blitzart/live-overlay/usr/lib/blitzart/*.sh \
-            src/profile/blitzart/live-overlay/usr/share/blitzart/blitzart-hyprpm-setup
+          shellcheck -S warning -s bash tools/build-iso.in src/data/revolt \
+            src/profile/blitzart/live-overlay/usr/local/bin/revolt-install \
+            src/profile/blitzart/live-overlay/usr/lib/revolt-os/*.sh \
+            src/profile/blitzart/live-overlay/usr/share/revolt-os/revolt-hyprpm-setup

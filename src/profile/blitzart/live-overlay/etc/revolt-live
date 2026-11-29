@@ -1,0 +1,7 @@
+Revolt live ISO
+
+  Users:     revolt   (sudo, no password needed)
+             root
+  Password:  revolt      (for both users)
+
+Run `revolt-install` to install Revolt (works offline; network optional).

@@ -1,9 +1,9 @@
 
-  BlitzArt live ISO (\l) - \s \r \m
+  Revolt live ISO (\l) - \s \r \m
 
-  Users:     blitzart  /  root
-  Password:  blitz  (both)
+  Users:     revolt  /  root
+  Password:  revolt  (both)
 
-  tty1 starts the installer (blitzinstall) automatically.
-  Run `blitzinstall` again at any time.
+  tty1 starts the installer (revolt-install) automatically.
+  Run `revolt-install` again at any time.
 

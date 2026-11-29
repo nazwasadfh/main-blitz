@@ -1,7 +1,7 @@
 # Third-party components
 
-The MIT license in `LICENSE` covers only the BlitzArt scripts in this repository (`build-iso`, `blitzinstall`,
-`blitz`, hooks, profile files). Everything below is fetched at build time or install time, is **not** part of this
+The MIT license in `LICENSE` covers only the Revolt scripts in this repository (`build-iso`, `revolt-install`,
+`revolt`, hooks, profile files). Everything below is fetched at build time or install time, is **not** part of this
 repository, and keeps its own license. A built ISO redistributes these components, so whoever distributes an ISO is
 responsible for complying with them (source offers, notices). Licenses are listed as declared upstream at the time of
 writing - **verify them yourself** before redistributing.
@@ -21,11 +21,11 @@ writing - **verify them yourself** before redistributing.
 | hy3 | github.com/outfoxxed/hy3 | Hyprland plugin (hyprpm) | check its repository (BSD family) |
 | hyprland-plugins (hyprfocus) | github.com/hyprwm/hyprland-plugins | Hyprland plugins (hyprpm) | BSD-3-Clause (check its LICENSE) |
 | HyprWindowShade | github.com/ManofJELLO/HyprWindowShade | Hyprland plugin (hyprpm) | check its LICENSE |
-| Google Sans Flex, Patrick Hand | github.com/google/fonts (pinned commit) | fonts named in the illogical-impulse config.json | OFL-1.1 (licence files shipped in /usr/share/licenses/blitzart-fonts) |
+| Google Sans Flex, Patrick Hand | github.com/google/fonts (pinned commit) | fonts named in the illogical-impulse config.json | OFL-1.1 (licence files shipped in /usr/share/licenses/revolt-os-fonts) |
 | quickshell | git.outfoxxed.me/quickshell/quickshell (commit pinned by dots-hyprland) | shell toolkit of illogical-impulse, built by build-iso | LGPL-3.0 |
 | MicroTeX | github.com/NanoMichael/MicroTeX | LaTeX rendering for illogical-impulse, built by build-iso | MIT |
 | AUR packages | aur.archlinux.org | dependencies of illogical-impulse that no repository has, built by build-iso | per package |
-| Python 3.12 (python-build-standalone) | github.com/astral-sh/python-build-standalone (via uv) | interpreter of ii's venv, in `/opt/blitzart/python` | PSF-2.0 + bundled libraries' licences (see its `share/` dir) |
+| Python 3.12 (python-build-standalone) | github.com/astral-sh/python-build-standalone (via uv) | interpreter of ii's venv, in `/opt/revolt-os/python` | PSF-2.0 + bundled libraries' licences (see its `share/` dir) |
 | Python wheels (requirements.txt of dots-hyprland) | pypi.org | ii's venv, built into wheels by build-iso | per package |
 | nazwasadfh/dots | github.com/nazwasadfh/dots | user dotfiles (fastfetch, eza, kitty, starship, zsh, hypr) | set by its author |
 

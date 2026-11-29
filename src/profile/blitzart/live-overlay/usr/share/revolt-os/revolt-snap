@@ -1,0 +1,52 @@
+#!/bin/bash
+# revolt-snap pre|post  - snapper pre/post snapshots around pacman transactions.
+# Called by the pacman hooks 00-revolt-snap-pre / zz-revolt-snap-post.
+# - uses `snapper --no-dbus`, so it works without a running dbus
+# - skipped when pacman is driven by `revolt` (revolt update makes its own pre/post pair)
+# - never fails the transaction
+CFG=root
+STATE_DIR=/run
+
+driven_by_revolt() { # walk the process tree upwards looking for the `revolt` program
+    local pid=$PPID a=()
+    while [[ -n $pid && $pid -gt 1 ]]; do
+        mapfile -d '' a <"/proc/$pid/cmdline" 2>/dev/null
+        # argv[0] is revolt, or argv[1] is (interpreter + script: `bash /usr/local/bin/revolt`, `sudo revolt`)
+        # (older installs call it `blitz`)
+        case "${a[0]##*/} ${a[1]##*/}" in
+            revolt\ *|*\ revolt|blitz\ *|*\ blitz) return 0 ;;
+        esac
+        pid=$(sed -E 's/^[0-9]+ \(.*\) [A-Za-z] ([0-9]+) .*/\1/' "/proc/$pid/stat" 2>/dev/null)
+    done
+    return 1
+}
+
+main() {
+    local phase=${1:-} f desc pre
+    [[ -n ${REVOLT_NO_SNAP:-} ]] && exit 0
+    command -v snapper >/dev/null 2>&1 || exit 0
+    [[ -f /etc/snapper/configs/$CFG ]] || exit 0
+    mountpoint -q /.snapshots 2>/dev/null || exit 0
+    driven_by_revolt && exit 0
+
+    f=$STATE_DIR/revolt-snap.$PPID   # $PPID = the pacman process
+    case $phase in
+        pre)
+            desc=$(tr '\0' ' ' <"/proc/$PPID/cmdline" 2>/dev/null | sed -E 's|^[^ ]*/||; s/ +$//')
+            desc="${desc:-pacman}"; desc=${desc:0:120}
+            pre=$(snapper --no-dbus -c "$CFG" create --type pre --print-number \
+                  --cleanup-algorithm number -d "$desc" 2>/dev/null) || exit 0
+            printf '%s\n%s\n' "$pre" "$desc" >"$f"
+            ;;
+        post)
+            [[ -f $f ]] || exit 0
+            { read -r pre; read -r desc; } <"$f"; rm -f "$f"
+            [[ $pre =~ ^[0-9]+$ ]] || exit 0
+            snapper --no-dbus -c "$CFG" create --type post --pre-number "$pre" \
+                --cleanup-algorithm number -d "$desc" >/dev/null 2>&1
+            ;;
+    esac
+    exit 0
+}
+
+[[ ${BASH_SOURCE[0]} == "$0" ]] && main "$@"
