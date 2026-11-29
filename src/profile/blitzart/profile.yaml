@@ -45,6 +45,8 @@ livefs:
     - archlinux-keyring
     - curl
     - dialog
+    - zstd
+    - efibootmgr
     - gptfdisk
     - parted
     - git

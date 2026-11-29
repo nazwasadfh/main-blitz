@@ -2,11 +2,16 @@
 # build-iso - one-file builder for BlitzArt Linux (Artix + dinit, btrfs/snapper/grub-btrfs)
 #
 # On an Artix machine with artools-iso installed:
-#       ./build-iso            # -> BlitzArt live ISO
+#       ./build-iso            # -> BlitzArt live ISO (installs fully offline)
 #
-# This single file carries the whole ISO profile, the installer (blitzinstall) and
-# `blitz`. At build time it fetches: nazwasadfh/dots, oh-my-zsh and (optionally) an
-# offline package repo so that the installer does not download the base/tools packages.
+# This single file carries the whole ISO profile, the installer (blitzinstall) and `blitz`. At build time it
+#   - fetches the dots (nazwasadfh/dots), oh-my-zsh, sddm-slice, illogical-impulse, end4-pC, cursor theme, fonts
+#   - builds what only exists as source (illogical-impulse's meta packages, quickshell, microtex, AUR dependencies,
+#     the Hyprland plugins, a Python 3.12 + wheels for ii's venv) in a CLEAN CHROOT as an unprivileged user
+#   - signs those packages with a BlitzArt key generated on this machine
+#   - caches every package the installer can install (artix, arch, chaotic-aur, blackarch keyrings, the built
+#     ones) with all dependencies in an offline repo, verified against their own keyrings
+# so blitzinstall needs no network at all. With network it can still update to the newest packages at the end.
 set -euo pipefail
 
 readonly PROFILE=blitzart
@@ -21,17 +26,20 @@ readonly II_URL="https://github.com/end-4/dots-hyprland"
 readonly II_DIR="/tmp/blitzart-dots-hyprland"
 readonly E4_URL="https://github.com/pctrade/end4-pC"
 readonly E4_DIR="/tmp/blitzart-end4-pc"
+readonly CURSOR_REPO="https://github.com/ful1e5/Bibata_Cursor"
 readonly CHAOTIC_KEY="3056513887B78AEB"
-readonly CHAOTIC_GPG="/var/cache/blitzart-build/gnupg-chaotic"
+# blackarch keyring signers: KEYRING_SIGNERS of https://blackarch.org/strap.sh ("keep in sync with blackarch-trusted")
+readonly BLACKARCH_SIGNERS=(8F9A9793CB8591147C2EC70566E0CDBD1E01F333 A0917C4147A37007CB54C1CFD295AA940EFDDF62
+    4345771566D76038C7FEB43863EC0ADBEA87E4E3 F9A6E68A711354D84A9B91637533BAFE69A25079)
 # not in the dependency lists of ii itself, but needed by its dinit setup / the dots
 readonly II_EXTRA_PKGS=(yay uv rsync git base-devel bluez bluez-utils bluez-dinit power-profiles-daemon
     power-profiles-daemon-dinit networkmanager-dinit pipewire-dinit pipewire-pulse-dinit wireplumber-dinit
     easyeffects cliphist ydotool)
-readonly CURSOR_REPO="https://github.com/ful1e5/Bibata_Cursor"
 
 # ---- pinned third-party sources: reproducible, reviewable builds (refresh with tools/update-pins.sh).
 # `./build-iso --latest` ignores the pins. The user's OWN dots (nazwasadfh/dots) follow the branch head by default,
 # because "always the newest" is the point there; set BLITZART_DOTS_REF=<full sha> to pin them too.
+# AUR packages built for illogical-impulse follow the AUR heads (the meta packages themselves come from PIN_II).
 # BEGIN PINS
 PIN_OMZ="799f9a8a8ae16e2b6a46dd3e9a9bd657bf614825"
 PIN_SDDM="98996b49e0d5657f94cc0cfb71480da76c83b008"
@@ -45,46 +53,55 @@ PIN_GF_PATRICK_OFL_SHA256="377f4f9c19e935228552478eb68cc2ed82910988a60ba60e2ac73
 PIN_GF_GSFLEX_SHA256="a9ac770798857d5e8ac593ced42b22e40a7c08cec98319f92b0eccc2783a77ba"
 PIN_GF_GSFLEX_OFL_SHA256="fc13d69f63e36d284b6e383d4d1463d8ad404f0aa065e57cf961252d51063137"
 # END PINS
-readonly CHAOTIC_MAX_AGE_DAYS=30
-readonly CHAOTIC_SETUP_VER=3   # bump when the keyring setup changes (invalidates cached setups)
+
 readonly STATE_DIR="/var/cache/blitzart-build"
+readonly BUILD_GPG="$STATE_DIR/gnupg-build"     # isolated pacman keyring: artix, archlinux, chaotic, blackarch, blitzart
+readonly KEYRINGS="$STATE_DIR/keyrings"         # <name>.gpg / -trusted / -revoked, shipped in the ISO
+readonly SIGN_GPG="$STATE_DIR/signing"          # the BlitzArt package signing key (private, root only)
+readonly BUILD_ROOT="$STATE_DIR/buildroot"      # clean Artix chroot for makepkg / hyprpm / Python wheels
+readonly PREBUILT="$STATE_DIR/prebuilt"         # results that go into the ISO
+readonly KEYRING_MAX_AGE_DAYS=30                # third-party keyrings are fetched again after this many days
+readonly KEYRING_SETUP_VER=4                    # bump when the keyring setup changes (invalidates cached setups)
+readonly BUILDROOT_VER=1                        # bump when the chroot setup changes (recreates it)
 readonly MARK="# blitzart-managed"
 
-C=$'\e[36m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; B=$'\e[1m'; N=$'\e[0m'
-msg()  { printf '%s==>%s %s%s%s\n' "$G" "$N" "$B" "$*" "$N"; }
-info() { printf '%s  ->%s %s\n' "$C" "$N" "$*"; }
-warn() { printf '%s==> WARNING:%s %s\n' "$Y" "$N" "$*" >&2; }
-die()  { printf '%s==> ERROR:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
-have() { command -v "$1" >/dev/null 2>&1; }
+# ---- shared helpers (msg info ok warn die have ba_ask ba_step ba_banner ...): inlined by tools/bundle.sh
+source /usr/lib/blitzart/common.sh   # @@COMMON@@
 
 usage() {
     cat <<EOF
 Usage: ./build-iso [options]
 
   -q, --query            show what buildiso would do, build nothing
-  -n, --no-offline-repo  do not cache packages in the ISO (installer downloads everything)
+  -n, --no-offline-repo  no offline repo and nothing prebuilt (the installer then needs the network)
+      --no-prebuild      offline repo, but do not build illogical-impulse / plugins / Python (those need the network)
+      --clean-buildroot  recreate the build chroot from scratch
   -y, --yes              answer yes to prompts (move aside a foreign iso-profiles dir, ...)
-  --latest               ignore the commit/tag pins of third-party sources (use their newest versions)
+      --latest           ignore the commit/tag pins of third-party sources (use their newest versions)
   -h, --help             this help
 
 Environment:
   BLITZART_DOTS_URL      dots repository   (default: $DOTS_URL)
   BLITZART_DOTS_REF      pin the dots to this full commit sha (default: branch head)
+  BLITZART_KERNELS       kernels cached in the offline repo (default: "linux linux-lts linux-zen")
   WORKSPACE_DIR          artools workspace (default: ~/artools-workspace)
 EOF
 }
 
-QUERY=0; OFFLINE=1; YES=0; LATEST=0
+QUERY=0; OFFLINE=1; PREBUILD=1; CLEAN_BR=0; YES=0; LATEST=0
 for a in "$@"; do
     case $a in
         -q|--query) QUERY=1 ;;
-        -n|--no-offline-repo) OFFLINE=0 ;;
+        -n|--no-offline-repo) OFFLINE=0; PREBUILD=0 ;;
+        --no-prebuild) PREBUILD=0 ;;
+        --clean-buildroot) CLEAN_BR=1 ;;
         -y|--yes) YES=1 ;;
         --latest) LATEST=1 ;;
         -h|--help) usage; exit 0 ;;
         *) usage; die "unknown option: $a" ;;
     esac
 done
+((QUERY)) && PREBUILD=0
 
 # ------------------------------------------------------------------ privileges
 if [[ $EUID -ne 0 ]]; then
@@ -97,21 +114,26 @@ WORKSPACE=${WORKSPACE_DIR:-$REAL_HOME/artools-workspace}
 CONF_DIR=${XDG_CONFIG_HOME:-$REAL_HOME/.config}/artools
 [[ $REAL_USER != root ]] && CONF_DIR=$REAL_HOME/.config/artools
 
-ask() { ((YES)) && return 0; local a; read -r -p "$1 [y/N] " a || return 1; [[ $a =~ ^[Yy] ]]; }
+ask() { ((YES)) && return 0; ba_ask "$1"; }
 
 # ------------------------------------------------------------------ dependencies
 check_deps() {
     msg "Checking build dependencies"
     have pacman || die "this builder needs an Artix (or Arch based) host with pacman"
     local missing=()
-    have buildiso || missing+=(artools-iso)
-    have git      || missing+=(git)
-    have curl     || missing+=(curl)
-    have tar      || missing+=(tar)
-    have repo-add || missing+=(pacman)
+    have buildiso     || missing+=(artools-iso)
+    have basestrap    || missing+=(artools-base)
+    have artix-chroot || missing+=(artools-base)
+    have git          || missing+=(git)
+    have curl         || missing+=(curl)
+    have bsdtar       || missing+=(libarchive)
+    have zstd         || missing+=(zstd)
+    have gpg          || missing+=(gnupg)
+    have repo-add     || missing+=(pacman)
     pacman -Qq artix-archlinux-support >/dev/null 2>&1 || missing+=(artix-archlinux-support)
     pacman -Qq archlinux-keyring >/dev/null 2>&1       || missing+=(archlinux-keyring)
     if ((${#missing[@]})); then
+        mapfile -t missing < <(printf '%s\n' "${missing[@]}" | sort -u)
         info "missing: ${missing[*]}"
         ask "Install them with pacman now?" || die "install the missing packages and run again"
         pacman -S --needed --noconfirm "${missing[@]}" || die "pacman failed"
@@ -134,6 +156,14 @@ extract_payload() {
     awk '/^__PAYLOAD__$/{f=1;next} f' "$0" | base64 -d | tar -xz -C "$STAGE" \
         || die "cannot unpack the embedded payload (is this file truncated?)"
     [[ -d $STAGE/profile/$PROFILE ]] || die "payload is missing the profile"
+}
+
+# replace the COMMON marker line of a BlitzArt script with the shared helpers (same as tools/bundle.sh does for build-iso)
+inline_common() { # src dst mode
+    local lib=$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/common.sh
+    install -d "$(dirname "$2")"
+    awk -v lib="$lib" '/@@COMMON[@]@/ { while ((getline l < lib) > 0) print l; close(lib); next } { print }' "$1" >"$2"
+    chmod "$3" "$2"
 }
 
 pin() { ((LATEST)) && echo "" || echo "$1"; }
@@ -202,6 +232,25 @@ Include = /etc/pacman.d/mirrorlist-arch
 EOF
 }
 
+# Everything the offline repo is made from: [blitzart-build] (the packages built here, if any) FIRST, then artix + arch,
+# then chaotic-aur and blackarch LAST (so a package that exists in the official repos always comes from there).
+# Verified with the isolated build keyring.
+write_build_conf() { # file
+    write_pacman_conf "$1" "Required DatabaseOptional"
+    sed -i "0,/^\[options\]/s||[options]\nGPGDir = $BUILD_GPG|" "$1"
+    if [[ -f $BUILD_ROOT/build/repo/blitzart-build.db.tar.zst ]]; then
+        sed -i "0,/^\[system\]/s||[blitzart-build]\nServer = file://$BUILD_ROOT/build/repo\n\n[system]|" "$1"
+    fi
+    cat >>"$1" <<'EOF'
+
+[chaotic-aur]
+Server = https://cdn-mirror.chaotic.cx/$repo/$arch
+
+[blackarch]
+Server = https://blackarch.org/blackarch/$repo/os/$arch
+EOF
+}
+
 install_artools_conf() {
     msg "Configuring artools pacman repositories (artix + arch)"
     local sysdir="" d f targets=() dst
@@ -228,13 +277,29 @@ install_artools_conf() {
     chown -R "$REAL_USER":"$(id -gn "$REAL_USER")" "$CONF_DIR" 2>/dev/null || true
 }
 
-# Sync a throw-away db with the same repos the ISO build uses and make sure every
-# package named in the profile exists - fails here in seconds instead of mid-build.
+# pacman against a private db: `qpac <conf> <db> args...`
+qpac() { local conf=$1 db=$2; shift 2; mkdir -p "$db/local"; pacman --config "$conf" --dbpath "$db" --logfile /dev/null --noconfirm "$@"; }
+
+# the plain artix + arch view (host keyring): always available
 sync_dl_db() {
-    mkdir -p "$STATE_DIR/pkgs" "$STATE_DIR/db/local"
+    mkdir -p "$STATE_DIR/pkgs"
     write_pacman_conf "$STATE_DIR/pacman-dl.conf" "Required DatabaseOptional"
-    pacman --config "$STATE_DIR/pacman-dl.conf" --dbpath "$STATE_DIR/db" --logfile /dev/null --noconfirm -Sy >/dev/null \
-        || die "cannot sync package databases (mirrors / network?)"
+    qpac "$STATE_DIR/pacman-dl.conf" "$STATE_DIR/db" -Sy >/dev/null || die "cannot sync package databases (mirrors / network?)"
+}
+
+# the full view (built + artix + arch + chaotic + blackarch, build keyring)
+sync_build_db() {
+    write_build_conf "$STATE_DIR/pacman-build.conf"
+    qpac "$STATE_DIR/pacman-build.conf" "$STATE_DIR/db-build" -Sy >/dev/null 2>&1
+}
+
+# names pacman cannot find: `missing_pkgs <conf> <db> pkg...`  (prints one per line)
+missing_pkgs() {
+    local conf=$1 db=$2 out; shift 2
+    out=$(qpac "$conf" "$db" -Sp "$@" 2>&1 >/dev/null) || true
+    # "target not found: X" -> X ; "unable to satisfy dependency 'D' required by P" -> P
+    awk '/target not found/ { sub(/.*target not found: */, ""); print; next }
+         /unable to satisfy dependency/ && / required by / { sub(/.* required by */, ""); print }' <<<"$out" | sort -u
 }
 
 profile_package_names() {
@@ -250,28 +315,378 @@ profile_package_names() {
     done | sort -u
 }
 
+# Fail in seconds (not mid-build) when an ESSENTIAL package name (live profile, base system, tools, kernels) does not
+# exist; everything else (graphical stack, catalogue) only warns - the installer gets it from the network then.
 check_package_names() {
-    local names out rc=0 missing
-    msg "Verifying that every package in the profile exists in the configured repos"
+    local -a ess opt; local missing conf=$STATE_DIR/pacman-dl.conf db=$STATE_DIR/db pk=$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/packages.sh
+    msg "Verifying that every package name exists"
     sync_dl_db
-    # shellcheck disable=SC1091
-    mapfile -t names < <({ profile_package_names
-        ( . "$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/packages.sh"; ba_all_offline_pkgs; printf '%s\n' "${BA_GUI_NET_PKGS[@]}" )
-    } | sort -u)
-    ((${#names[@]})) || die "could not read any package names from the profile"
-    out=$(pacman --config "$STATE_DIR/pacman-dl.conf" --dbpath "$STATE_DIR/db" --logfile /dev/null --noconfirm \
-          -Sp "${names[@]}" 2>&1 >/dev/null) || rc=$?
-    # NOTE: grep exits 1 when nothing matches - must not abort under set -e/pipefail
-    missing=$(grep -i 'target not found' <<<"$out" | sed 's/.*: //' | tr '\n' ' ') || true
-    if [[ -n $missing ]]; then
-        die "packages not found in artix/arch repos: $missing- fix profile.yaml / common.yaml"
+    if [[ -f $STATE_DIR/keyring.ok ]] && sync_build_db; then conf=$STATE_DIR/pacman-build.conf; db=$STATE_DIR/db-build; fi
+    # shellcheck source=/dev/null
+    mapfile -t ess < <({ profile_package_names; ( . "$pk"; printf '%s\n' "${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}"; ba_kernel_pkgs ); } | sort -u)
+    # shellcheck source=/dev/null
+    mapfile -t opt < <( . "$pk"; { ba_all_offline_pkgs; } | sort -u | grep -vxF -f <(printf '%s\n' "${ess[@]}") )
+    ((${#ess[@]})) || die "could not read any package names from the profile"
+    missing=$(missing_pkgs "$conf" "$db" "${ess[@]}" | tr '\n' ' ')
+    [[ -z $missing ]] || die "packages not found: $missing- fix packages.sh / profile.yaml"
+    missing=$(missing_pkgs "$conf" "$db" "${opt[@]}" | tr '\n' ' ')
+    [[ -z $missing ]] || warn "not available, will not be in the ISO (the installer can still try the network): $missing"
+    info "$((${#ess[@]} + ${#opt[@]})) package names checked"
+}
+
+# ------------------------------------------------------------------ keyrings
+# One isolated keyring for the whole build (the host keyring is never touched): artix + archlinux, chaotic-aur and
+# blackarch (each loaded from its own keyring PACKAGE after verifying that package's signature against the known
+# signer fingerprints) and the BlitzArt key of this machine. The keyring files are also shipped in the ISO, where
+# blitzinstall loads them with `pacman-key --populate` - no keyserver, no network.
+
+# keyring_load <name> <pkgfile> <sigfile> <trusted signer fpr>... : verify, extract to $KEYRINGS, import into BUILD_GPG
+keyring_load() {
+    local name=$1 pkg=$2 sig=$3 d status signer t okk=0 fpr v bad=0
+    shift 3
+    d=$(mktemp -d)
+    # the signer keys are only used for this one check, in a throwaway keyring
+    install -d -m700 "$d/gnupg"
+    for t in "$@"; do
+        gpg --homedir "$d/gnupg" --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "$t" >/dev/null 2>&1 \
+            || gpg --homedir "$d/gnupg" --batch --keyserver hkps://keys.openpgp.org --recv-keys "$t" >/dev/null 2>&1 || true
+    done
+    status=$(gpg --homedir "$d/gnupg" --status-fd 1 --verify "$sig" "$pkg" 2>/dev/null || true)
+    signer=$(awk '$2 == "VALIDSIG" { print $NF }' <<<"$status")
+    gpgconf --homedir "$d/gnupg" --kill all 2>/dev/null || true
+    for t in "$@"; do [[ -n $signer && ${signer^^} == *"${t^^}" ]] && okk=1; done
+    if ((!okk)); then warn "$name: keyring package not signed by a trusted key (got: ${signer:-none})"; rm -rf "$d"; return 1; fi
+    mkdir -p "$d/x" "$KEYRINGS"
+    bsdtar -xf "$pkg" -C "$d/x" usr/share/pacman/keyrings || { warn "$name: cannot unpack the keyring package"; rm -rf "$d"; return 1; }
+    cp "$d/x/usr/share/pacman/keyrings/"* "$KEYRINGS/"
+    rm -rf "$d"
+    keyring_import "$name"
+}
+
+# import $KEYRINGS/<name>.* into BUILD_GPG the way `pacman-key --populate` does (keys, ownertrust, local signatures)
+keyring_import() {
+    local name=$1 fpr v bad=0
+    [[ -f $KEYRINGS/$name.gpg ]] || { warn "$name: no keyring file"; return 1; }
+    if ! pacman-key --gpgdir "$BUILD_GPG" --populate-from "$KEYRINGS" "$name" >/dev/null 2>&1; then
+        # older pacman-key without --populate-from
+        gpg --homedir "$BUILD_GPG" --batch --import "$KEYRINGS/$name.gpg" >/dev/null 2>&1 || { warn "$name: cannot import"; return 1; }
+        [[ ! -f $KEYRINGS/$name-trusted ]] || gpg --homedir "$BUILD_GPG" --batch --import-ownertrust "$KEYRINGS/$name-trusted" >/dev/null 2>&1
     fi
-    if ((rc != 0)); then
-        warn "pacman could not fully resolve the package set (exit $rc):"
-        printf '%s\n' "$out" | tail -n 15 >&2
-        warn "continuing - the real build will show whether this matters"
+    # the trusted keys must also be locally signed (the last step of a real populate), else "unknown trust"
+    while IFS=: read -r fpr _; do
+        [[ $fpr =~ ^[0-9A-Fa-f]{40}$ ]] || continue
+        pacman-key --gpgdir "$BUILD_GPG" --lsign-key "$fpr" >/dev/null 2>&1 || true
+        v=$(gpg --homedir "$BUILD_GPG" --with-colons --list-keys "$fpr" 2>/dev/null | awk -F: '/^pub/ { print $2; exit }')
+        [[ $v == f || $v == u ]] || { warn "$name: key ${fpr: -16} is not trusted after setup (validity '${v:-none}')"; bad=1; }
+    done <"$KEYRINGS/$name-trusted"
+    return $bad
+}
+
+# chaotic-keyring: signed by the chaotic-aur master key
+keyring_chaotic() {
+    local d base=https://cdn-mirror.chaotic.cx/chaotic-aur rc=0
+    d=$(mktemp -d)
+    curl -fsSL -m 120 -o "$d/k.pkg" "$base/chaotic-keyring.pkg.tar.zst" \
+        && curl -fsSL -m 60 -o "$d/k.pkg.sig" "$base/chaotic-keyring.pkg.tar.zst.sig" \
+        || { warn "chaotic: cannot download chaotic-keyring"; rm -rf "$d"; return 1; }
+    keyring_load chaotic "$d/k.pkg" "$d/k.pkg.sig" "$CHAOTIC_KEY" || rc=1
+    rm -rf "$d"; return $rc
+}
+
+# blackarch-keyring: exactly as strap.sh finds and checks it (repo db -> file name, signature by a KEYRING_SIGNER)
+keyring_blackarch() {
+    local d repo="https://blackarch.org/blackarch/blackarch/os/x86_64" pkg rc=0
+    d=$(mktemp -d)
+    curl -fsSL -m 120 -o "$d/blackarch.db" "$repo/blackarch.db" || { warn "blackarch: cannot download the repo db"; rm -rf "$d"; return 1; }
+    pkg=$(bsdtar -xOf "$d/blackarch.db" 'blackarch-keyring-*/desc' 2>/dev/null | awk '/^%FILENAME%$/ { getline; print; exit }')
+    [[ $pkg =~ ^blackarch-keyring-[A-Za-z0-9._+-]+\.pkg\.tar\.[a-z]+$ ]] || { warn "blackarch: keyring not found in the db"; rm -rf "$d"; return 1; }
+    curl -fsSL -m 120 -o "$d/k.pkg" "$repo/$pkg" && curl -fsSL -m 60 -o "$d/k.pkg.sig" "$repo/$pkg.sig" \
+        || { warn "blackarch: cannot download $pkg"; rm -rf "$d"; return 1; }
+    keyring_load blackarch "$d/k.pkg" "$d/k.pkg.sig" "${BLACKARCH_SIGNERS[@]}" || rc=1
+    rm -rf "$d"; return $rc
+}
+
+# The BlitzArt signing key of THIS machine (created once, kept in $SIGN_GPG, root only). Every package built here is
+# signed with it; the ISO carries the public half as the "blitzart" pacman keyring.
+signing_key() {
+    install -d -m700 "$SIGN_GPG"
+    BA_FPR=$(gpg --homedir "$SIGN_GPG" --with-colons --list-secret-keys 2>/dev/null | awk -F: '/^fpr/ { print $10; exit }')
+    if [[ -z $BA_FPR ]]; then
+        info "creating the BlitzArt package signing key for this machine"
+        gpg --homedir "$SIGN_GPG" --batch --passphrase '' \
+            --quick-gen-key "BlitzArt build key ($(cat /etc/hostname 2>/dev/null || echo host)) <build@blitzart.invalid>" ed25519 sign never \
+            >/dev/null 2>&1 || die "cannot create the signing key"
+        BA_FPR=$(gpg --homedir "$SIGN_GPG" --with-colons --list-secret-keys | awk -F: '/^fpr/ { print $10; exit }')
     fi
-    info "${#names[@]} package names OK"
+    [[ $BA_FPR =~ ^[0-9A-F]{40}$ ]] || die "no usable signing key in $SIGN_GPG"
+    mkdir -p "$KEYRINGS"
+    gpg --homedir "$SIGN_GPG" --batch --export "$BA_FPR" >"$KEYRINGS/blitzart.gpg"
+    printf '%s:4:\n' "$BA_FPR" >"$KEYRINGS/blitzart-trusted"
+    : >"$KEYRINGS/blitzart-revoked"
+    info "BlitzArt signing key ${BA_FPR: -16}"
+}
+
+sign_pkg() { gpg --homedir "$SIGN_GPG" --batch --yes --no-armor -u "$BA_FPR" --detach-sign "$1"; }
+
+setup_build_keyring() {
+    msg "Setting up the build keyring (artix, archlinux, chaotic-aur, blackarch, blitzart)"
+    signing_key
+    if [[ $(cat "$STATE_DIR/keyring.ok" 2>/dev/null) == "$KEYRING_SETUP_VER" ]] \
+       && [[ -n $(find "$STATE_DIR/keyring.ok" -mtime "-$KEYRING_MAX_AGE_DAYS" 2>/dev/null) ]]; then
+        keyring_import blitzart >/dev/null || die "cannot trust the BlitzArt key"
+        info "keyring cached (refreshed every $KEYRING_MAX_AGE_DAYS days)"; return 0
+    fi
+    rm -f "$STATE_DIR/keyring.ok"
+    rm -rf "$BUILD_GPG"; install -d -m700 "$BUILD_GPG"
+    pacman-key --gpgdir "$BUILD_GPG" --init >/dev/null 2>&1 || die "pacman-key --init failed"
+    pacman-key --gpgdir "$BUILD_GPG" --populate artix archlinux >/dev/null 2>&1 || die "cannot populate artix/archlinux"
+    keyring_chaotic   || die "chaotic-aur keyring setup failed (see the warnings above)"
+    keyring_blackarch || die "blackarch keyring setup failed (see the warnings above)"
+    keyring_import blitzart || die "cannot trust the BlitzArt key"
+    printf %s "$KEYRING_SETUP_VER" >"$STATE_DIR/keyring.ok"
+}
+
+# ------------------------------------------------------------------ build chroot
+# A clean Artix chroot, reused between builds. Everything from third parties that has to be BUILT (PKGBUILDs from
+# dots-hyprland and the AUR, hyprpm plugins, Python wheels) runs there as the unprivileged user `builder`.
+br()  { artix-chroot "$BUILD_ROOT" "$@"; }
+bru() { artix-chroot "$BUILD_ROOT" runuser -u builder -- env HOME=/home/builder LANG=C.UTF-8 "$@"; }
+
+write_br_conf() { # the chroot's own pacman.conf (paths inside the chroot)
+    write_pacman_conf "$BUILD_ROOT/etc/pacman.conf" "Required DatabaseOptional"
+    if [[ -f $BUILD_ROOT/build/repo/blitzart-build.db.tar.zst ]]; then
+        sed -i "0,/^\[system\]/s||[blitzart-build]\nServer = file:///build/repo\n\n[system]|" "$BUILD_ROOT/etc/pacman.conf"
+    fi
+    printf '\n[chaotic-aur]\nServer = https://cdn-mirror.chaotic.cx/$repo/$arch\n' >>"$BUILD_ROOT/etc/pacman.conf"
+}
+
+buildroot_prepare() {
+    msg "Preparing the build chroot ($BUILD_ROOT)"
+    if ((CLEAN_BR)) || [[ $(cat "$BUILD_ROOT/.blitzart-buildroot" 2>/dev/null) != "$BUILDROOT_VER" ]]; then
+        if [[ -d $BUILD_ROOT ]]; then
+            findmnt -R "$BUILD_ROOT" >/dev/null 2>&1 && umount -R "$BUILD_ROOT" 2>/dev/null
+            rm -rf --one-file-system "$BUILD_ROOT"
+        fi
+        mkdir -p "$BUILD_ROOT"
+        local base=(base base-devel git sudo artix-keyring artix-archlinux-support archlinux-keyring)
+        # -G: do not copy the host keyring (the chroot gets its own below); older basestrap without -G: copy it
+        basestrap -G -C "$STATE_DIR/pacman-dl.conf" "$BUILD_ROOT" "${base[@]}" >/dev/null \
+            || basestrap -C "$STATE_DIR/pacman-dl.conf" "$BUILD_ROOT" "${base[@]}" >/dev/null || die "cannot create the build chroot"
+        printf %s "$BUILDROOT_VER" >"$BUILD_ROOT/.blitzart-buildroot"
+    fi
+    install -Dm644 /etc/pacman.d/mirrorlist "$BUILD_ROOT/etc/pacman.d/mirrorlist"
+    install -Dm644 /etc/pacman.d/mirrorlist-arch "$BUILD_ROOT/etc/pacman.d/mirrorlist-arch"
+    install -d "$BUILD_ROOT/usr/share/pacman/keyrings"
+    cp "$KEYRINGS"/* "$BUILD_ROOT/usr/share/pacman/keyrings/"
+    br pacman-key --init >/dev/null 2>&1
+    br pacman-key --populate artix archlinux chaotic blitzart >/dev/null 2>&1 || die "cannot populate the chroot keyring"
+    br id builder >/dev/null 2>&1 || br useradd -m -U builder || die "cannot create the build user"
+    install -Dm440 /dev/stdin "$BUILD_ROOT/etc/sudoers.d/builder" <<<'Defaults:builder !authenticate
+builder ALL=(ALL:ALL) NOPASSWD: ALL'
+    install -d -o "$(br id -u builder)" -g "$(br id -g builder)" "$BUILD_ROOT/build" "$BUILD_ROOT"/build/{src,out,srcdest,work,stamps,repo}
+    # makepkg: sources and build dirs outside the PKGBUILD dirs (so a dir's checksum = its recipe), no debug packages
+    install -Dm644 /dev/stdin "$BUILD_ROOT/etc/makepkg.conf.d/blitzart.conf" <<'EOF'
+PKGDEST=/build/out
+SRCDEST=/build/srcdest
+BUILDDIR=/build/work
+OPTIONS=(strip docs !libtool !staticlibs emptydirs zipman purge !debug lto)
+EOF
+    write_br_conf
+    br pacman -Syu --noconfirm >/dev/null || die "cannot update the build chroot"
+}
+
+br_refresh_repo() { # sign new packages in /build/out, add everything to [blitzart-build]
+    local f out=$BUILD_ROOT/build/out repo=$BUILD_ROOT/build/repo n=0
+    shopt -s nullglob
+    for f in "$out"/*.pkg.tar.*; do
+        [[ $f == *.sig ]] && continue
+        sign_pkg "$f" || die "cannot sign $(basename "$f")"
+        mv -f "$f" "$f.sig" "$repo/"
+        repo-add -q -R "$repo/blitzart-build.db.tar.zst" "$repo/$(basename "$f")" >/dev/null || die "repo-add failed"
+        n=$((n + 1))
+    done
+    shopt -u nullglob
+    ((n)) || return 0
+    write_br_conf
+    br pacman -Sy --noconfirm >/dev/null || warn "pacman -Sy in the chroot failed"
+}
+
+br_resolvable() { br pacman -Sp --print-format %n "$1" >/dev/null 2>&1; }
+# of the given names, print those no repository of the chroot provides (one pacman call for all of them)
+br_unresolvable() {
+    (($#)) || return 0
+    br pacman -Sp --print-format %n "$@" 2>&1 >/dev/null | awk '/target not found/ { sub(/.*target not found: */, ""); print }' || true
+}
+
+# .SRCINFO view of a recipe dir (inside the chroot, as builder: makepkg sources the PKGBUILD there, never as root here)
+br_srcinfo() { bru bash -c 'cd "$1" && makepkg --printsrcinfo' _ "$1" 2>/dev/null; }
+
+# AUR: clone the package base that provides <name> into /build/src/aur/<base>; prints the dir (chroot path)
+aur_fetch() {
+    local name=$1 base
+    base=$(curl -fsS -m 30 "https://aur.archlinux.org/rpc/v5/info?arg%5B%5D=$name" | grep -o '"PackageBase":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+    [[ $base =~ ^[A-Za-z0-9@._+-]+$ ]] || return 1
+    if [[ -d $BUILD_ROOT/build/src/aur/$base/.git ]]; then
+        bru git -C "/build/src/aur/$base" pull -q --ff-only >/dev/null 2>&1 || true
+    else
+        bru mkdir -p /build/src/aur
+        bru git clone -q --depth 1 "https://aur.archlinux.org/$base.git" "/build/src/aur/$base" >/dev/null 2>&1 || return 1
+    fi
+    [[ -f $BUILD_ROOT/build/src/aur/$base/PKGBUILD ]] || return 1
+    echo "/build/src/aur/$base"
+}
+
+declare -A BR_BUILT=()   # recipe dir -> 1 (this run)
+BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=()
+
+# build_recipe <chroot dir> [depth]: build the AUR dependencies it needs first (recursively), then the recipe.
+# Skipped when the recipe (and, for AUR, its git head) did not change since the last successful build.
+build_recipe() {
+    local dir=$1 depth=${2:-0} si deps d sub key stamp names
+    [[ -n ${BR_BUILT[$dir]:-} ]] && return 0
+    ((depth < 6)) || { warn "dependency chain too deep at $dir"; return 1; }
+    si=$(br_srcinfo "$dir") || true
+    [[ -n $si ]] || { warn "cannot read the recipe in $dir"; return 1; }
+    names=$(awk '$1 == "pkgname" { print $3 }' <<<"$si" | tr '\n' ' ')
+    mapfile -t deps < <(awk '$1 ~ /^(depends|makedepends|checkdepends)(_x86_64)?$/ { print $3 }' <<<"$si" | sed -E 's/[<>=].*//' | sort -u)
+    for d in $(br_unresolvable "${deps[@]}"); do
+        br_resolvable "$d" && continue   # provided by something built for an earlier dependency
+        sub=$(aur_fetch "$d") || { warn "dependency '$d' of $names is in no repository and not in the AUR"; return 1; }
+        build_recipe "$sub" $((depth + 1)) || return 1
+    done
+    key=$(cd "$BUILD_ROOT$dir" && { find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0 -r sha256sum
+                                     git -c safe.directory='*' rev-parse HEAD 2>/dev/null || true; } | sha256sum | cut -d' ' -f1)
+    stamp=$BUILD_ROOT/build/stamps/$(basename "$dir").sha
+    if [[ $(cat "$stamp" 2>/dev/null) == "$key" ]] && br_resolvable "${names%% *}"; then
+        info "up to date: $names"; BR_BUILT[$dir]=1; return 0
+    fi
+    info "building: $names"
+    if ! bru bash -c 'cd "$1" && makepkg -sf --noconfirm --needed' _ "$dir" >"$STATE_DIR/build-$(basename "$dir").log" 2>&1; then
+        warn "build failed: $names (log: $STATE_DIR/build-$(basename "$dir").log)"
+        tail -n 15 "$STATE_DIR/build-$(basename "$dir").log" >&2
+        return 1
+    fi
+    br_refresh_repo
+    printf %s "$key" >"$stamp"
+    BR_BUILT[$dir]=1
+}
+
+build_keyring_pkg() {
+    local d=$BUILD_ROOT/build/src/blitzart-keyring
+    install -d -o "$(br id -u builder)" "$d"
+    cp "$KEYRINGS"/blitzart.gpg "$KEYRINGS"/blitzart-trusted "$KEYRINGS"/blitzart-revoked "$d/"
+    cat >"$d/PKGBUILD" <<EOF
+# generated by build-iso: the public key of the machine that built this BlitzArt ISO
+pkgname=blitzart-keyring
+pkgver=1.${BA_FPR: -8}
+pkgrel=1
+pkgdesc='BlitzArt package signing key of the build machine'
+arch=(any)
+license=(MIT)
+source=(blitzart.gpg blitzart-trusted blitzart-revoked)
+sha256sums=(SKIP SKIP SKIP)
+package() { install -Dm644 -t "\$pkgdir/usr/share/pacman/keyrings" blitzart.gpg blitzart-trusted blitzart-revoked; }
+EOF
+    chown -R "$(br id -u builder):$(br id -g builder)" "$d"
+    build_recipe /build/src/blitzart-keyring || die "cannot build blitzart-keyring"
+}
+
+# illogical-impulse's meta packages (sdata/dist-arch/*): quickshell + microtex from source, the rest are dependency lists;
+# AUR-only dependencies are built first. Result: BA_II_PKGS for blitzinstall.
+build_ii_packages() {
+    local d names=() failed=0
+    msg "Building illogical-impulse's packages (quickshell, microtex, AUR dependencies) - this takes a while"
+    rm -rf "$BUILD_ROOT/build/src/ii"; mkdir -p "$BUILD_ROOT/build/src/ii"
+    cp -r "$II_DIR"/sdata/dist-arch/illogical-impulse-* "$BUILD_ROOT/build/src/ii/"
+    chown -R "$(br id -u builder):$(br id -g builder)" "$BUILD_ROOT/build/src/ii"
+    for d in "$BUILD_ROOT"/build/src/ii/illogical-impulse-*/; do
+        d=${d%/}; d=/build/src/ii/${d##*/}
+        if build_recipe "$d"; then
+            mapfile -t -O "${#names[@]}" names < <(br_srcinfo "$d" | awk '$1 == "pkgname" { print $3 }')
+        else
+            failed=1; BR_FAILED+=("${d##*/}")
+        fi
+    done
+    II_BUILT=$((failed ? 0 : 1))
+    II_BUILT_NAMES=("${names[@]}")
+    ((failed)) && warn "not every illogical-impulse package could be built: ${BR_FAILED[*]} (the installer falls back to ii's own online installer)"
+    info "illogical-impulse: ${#names[@]} packages built"
+}
+
+# Python 3.12 (python-build-standalone via uv, relocatable) + every wheel of ii's requirements.txt, built against the
+# packages of this ISO. blitzinstall creates ~/.local/state/quickshell/.venv from them offline.
+build_python() {
+    local req=$II_DIR/sdata/uv/requirements.txt py pydir
+    [[ -f $req ]] || { warn "dots-hyprland has no sdata/uv/requirements.txt - Python not prebuilt"; return 1; }
+    msg "Building Python 3.12 + the wheels of ii's venv"
+    br pacman -S --needed --noconfirm uv cairo gobject-introspection dbus glib2 meson ninja cmake pkgconf >/dev/null \
+        || { warn "cannot install the Python build dependencies"; return 1; }
+    install -m644 -o "$(br id -u builder)" "$req" "$BUILD_ROOT/build/requirements.txt"
+    rm -rf "$BUILD_ROOT"/build/{python,wheels,wv,wtest}
+    bru env UV_PYTHON_INSTALL_DIR=/build/python uv python install 3.12 >"$STATE_DIR/build-python.log" 2>&1 \
+        || { warn "uv python install 3.12 failed (log: $STATE_DIR/build-python.log)"; return 1; }
+    pydir=$(cd "$BUILD_ROOT/build/python" && find . -maxdepth 1 -type d -name 'cpython-3.12.*-linux-x86_64-gnu' -printf '%f\n' | sort -V | tail -1)
+    [[ -n $pydir ]] || { warn "no Python 3.12 in /build/python"; return 1; }
+    py=/build/python/$pydir/bin/python3.12
+    if ! bru bash -c 'set -e; uv venv -q --seed -p "$1" /build/wv; /build/wv/bin/pip wheel -q --wheel-dir /build/wheels -r /build/requirements.txt
+                      uv venv -q -p "$1" /build/wtest
+                      uv pip install -q --python /build/wtest/bin/python --offline --no-index --find-links /build/wheels -r /build/requirements.txt' \
+                 _ "$py" >>"$STATE_DIR/build-python.log" 2>&1; then
+        warn "building the wheels failed (log: $STATE_DIR/build-python.log)"; tail -n 15 "$STATE_DIR/build-python.log" >&2; return 1
+    fi
+    mkdir -p "$PREBUILT"; rm -rf "$PREBUILT/wheels"
+    tar -C "$BUILD_ROOT/build/python" --zstd -cf "$PREBUILT/python.tar.zst" "$pydir"
+    cp -r "$BUILD_ROOT/build/wheels" "$PREBUILT/wheels"
+    printf 'PY_DIR=%s\nPY_REQ_SHA256=%s\n' "$pydir" "$(sha256sum "$req" | cut -d' ' -f1)" >"$PREBUILT/python.info"
+    info "Python $pydir + $(find "$PREBUILT/wheels" -name '*.whl' | wc -l) wheels"
+}
+
+# The Hyprland plugins of the user's hypr config, built by the same blitzart-hyprpm-setup the installed system uses.
+# hyprpm keeps its state per user (/var/cache/hyprpm/<user>, older versions: ~/.local/share/hyprpm); it is packed with
+# the Hyprland version it was built for, blitzinstall moves it to the new user and rewrites the paths.
+build_hyprpm() {
+    local -a gui; local hv state layout
+    msg "Building the Hyprland plugins (hyprpm)"
+    # shellcheck source=/dev/null
+    mapfile -t gui < <(. "$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/packages.sh"; printf '%s\n' "${BA_GUI_PKGS[@]}" \
+        | grep -vxE 'brave-bin|kitty|dolphin|sddm.*')
+    br pacman -S --needed --noconfirm "${gui[@]}" python >/dev/null || { warn "cannot install Hyprland in the chroot"; return 1; }
+    inline_common "$STAGE/profile/$PROFILE/live-overlay/usr/share/blitzart/blitzart-hyprpm-setup" "$BUILD_ROOT/usr/local/bin/blitzart-hyprpm-setup" 755
+    install -Dm644 "$STAGE/profile/$PROFILE/live-overlay/usr/share/blitzart/hyprpm-plugins.list" "$BUILD_ROOT/usr/local/share/blitzart/hyprpm-plugins.list"
+    if ! bru blitzart-hyprpm-setup >"$STATE_DIR/build-hyprpm.log" 2>&1; then
+        warn "some Hyprland plugins failed to build (log: $STATE_DIR/build-hyprpm.log)"; tail -n 20 "$STATE_DIR/build-hyprpm.log" >&2
+        return 1
+    fi
+    if [[ -d $BUILD_ROOT/var/cache/hyprpm/builder ]]; then state=/var/cache/hyprpm/builder; layout=var-cache
+    elif [[ -d $BUILD_ROOT/home/builder/.local/share/hyprpm ]]; then state=/home/builder/.local/share/hyprpm; layout=xdg-data
+    else warn "hyprpm left no state directory"; return 1; fi
+    hv=$(br pacman -Q hyprland | awk '{ print $2 }')
+    mkdir -p "$PREBUILT"
+    tar -C "$BUILD_ROOT$(dirname "$state")" --numeric-owner --zstd -cf "$PREBUILT/hyprpm.tar.zst" "$(basename "$state")"
+    printf 'HYPRPM_LAYOUT=%s\nHYPRPM_STATE=%s\nHYPRPM_HYPRLAND=%s\nHYPRPM_UID=%s\n' \
+        "$layout" "$state" "$hv" "$(br id -u builder)" >"$PREBUILT/hyprpm.info"
+    info "hyprpm plugins built for Hyprland $hv ($layout)"
+}
+
+prebuild() {
+    BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=()
+    rm -f "$PREBUILT"/*.info
+    buildroot_prepare
+    build_keyring_pkg
+    build_ii_packages
+    build_python  || BR_FAILED+=(python)
+    build_hyprpm  || BR_FAILED+=(hyprpm-plugins)
+}
+
+write_ii_packages() {
+    local out=$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/ii-packages.sh p
+    {
+        echo "# generated by build-iso from end-4/dots-hyprland $(git -C "$II_DIR" rev-parse --short HEAD)"
+        echo "BA_II_BUILT=${II_BUILT:-0}"
+        echo "BA_II_PKGS=("
+        for p in "${II_BUILT_NAMES[@]}" "${II_EXTRA_PKGS[@]}"; do echo "    $p"; done
+        echo ")"
+    } >"$out"
 }
 
 # ------------------------------------------------------------------ offline repo
@@ -279,195 +694,121 @@ check_package_names() {
 cache_packages() { # conf db dest pkg...
     local conf=$1 db=$2 dest=$3 urls f
     shift 3
-    mapfile -t urls < <(pacman --config "$conf" --dbpath "$db" --logfile /dev/null --noconfirm -Sp "$@" 2>/dev/null | grep -E '^(https?|file)://')
+    mapfile -t urls < <(qpac "$conf" "$db" -Sp "$@" 2>/dev/null | grep -E '^(https?|file)://')
     ((${#urls[@]})) || return 1
-    pacman --config "$conf" --dbpath "$db" --cachedir "$STATE_DIR/pkgs" --logfile /dev/null \
-        --noconfirm -Sw "$@" || return 1
+    qpac "$conf" "$db" --cachedir "$STATE_DIR/pkgs" -Sw "$@" || return 1
     mkdir -p "$dest"
     for f in "${urls[@]}"; do
         f=$(basename "$f")
         [[ -f $STATE_DIR/pkgs/$f ]]     || { warn "expected $f in the cache"; return 1; }
         [[ -f $STATE_DIR/pkgs/$f.sig ]] || { warn "missing signature for $f (refusing to build an unsigned repo)"; return 1; }
-        cp -al --reflink=auto "$STATE_DIR/pkgs/$f" "$dest/$f" 2>/dev/null || cp "$STATE_DIR/pkgs/$f" "$dest/$f"
-        cp -al --reflink=auto "$STATE_DIR/pkgs/$f.sig" "$dest/$f.sig" 2>/dev/null || cp "$STATE_DIR/pkgs/$f.sig" "$dest/$f.sig"
+        [[ -f $dest/$f && -f $dest/$f.sig ]] && continue   # already there (shared dependency of an earlier set)
+        ln -f "$STATE_DIR/pkgs/$f" "$dest/$f" 2>/dev/null || cp -f "$STATE_DIR/pkgs/$f" "$dest/$f"
+        ln -f "$STATE_DIR/pkgs/$f.sig" "$dest/$f.sig" 2>/dev/null || cp -f "$STATE_DIR/pkgs/$f.sig" "$dest/$f.sig"
     done
 }
 
-# chaotic-aur for the BUILD only: an isolated keyring (artix + arch + chaotic), the host keyring is not touched
-setup_chaotic_dl() {
-    # trust the key again every $CHAOTIC_MAX_AGE_DAYS days (keys get rotated/revoked), not forever
-    # (the marker also carries the setup version: an older/incomplete keyring setup is never reused)
-    [[ $(cat "$STATE_DIR/chaotic.ok" 2>/dev/null) == "$CHAOTIC_SETUP_VER" ]] \
-        && [[ -n $(find "$STATE_DIR/chaotic.ok" -mtime "-$CHAOTIC_MAX_AGE_DAYS" 2>/dev/null) ]] && return 0
-    rm -rf "$CHAOTIC_GPG"; mkdir -p "$CHAOTIC_GPG"; chmod 700 "$CHAOTIC_GPG"
-    pacman-key --gpgdir "$CHAOTIC_GPG" --init >/dev/null 2>&1 || return 1
-    pacman-key --gpgdir "$CHAOTIC_GPG" --populate artix archlinux >/dev/null 2>&1 || return 1
-    pacman-key --gpgdir "$CHAOTIC_GPG" --keyserver keyserver.ubuntu.com --recv-keys "$CHAOTIC_KEY" >/dev/null 2>&1 || return 1
-    pacman-key --gpgdir "$CHAOTIC_GPG" --lsign-key "$CHAOTIC_KEY" >/dev/null 2>&1 || return 1
-    chaotic_load_keyring || return 1
-    printf %s "$CHAOTIC_SETUP_VER" >"$STATE_DIR/chaotic.ok"
-}
-
-# Chaotic's packages are signed by Garuda's PACKAGER keys (e.g. "TNE"), not by the master key above - trusting only
-# the master key gives "signature ... is unknown trust". Those keys ship in the chaotic-keyring package, which is
-# itself signed by the master key: verify that signature first, then load the keyring into the isolated gpgdir.
-chaotic_load_keyring() {
-    local d rc
-    d=$(mktemp -d)
-    _chaotic_load_keyring_in "$d"; rc=$?
-    rm -rf "$d"
-    return $rc
-}
-
-_chaotic_load_keyring_in() { # $1 = scratch dir
-    local d=$1 base=https://cdn-mirror.chaotic.cx/chaotic-aur status fpr kr
-    curl -fsSL -m 120 -o "$d/k.pkg" "$base/chaotic-keyring.pkg.tar.zst" \
-        && curl -fsSL -m 60 -o "$d/k.pkg.sig" "$base/chaotic-keyring.pkg.tar.zst.sig" \
-        || { warn "chaotic: cannot download chaotic-keyring"; return 1; }
-    status=$(gpg --homedir "$CHAOTIC_GPG" --status-fd 1 --verify "$d/k.pkg.sig" "$d/k.pkg" 2>/dev/null || true)
-    fpr=$(awk '$2 == "VALIDSIG" { print $NF }' <<<"$status")
-    [[ -n $fpr && $fpr == *"$CHAOTIC_KEY" ]] \
-        || { warn "chaotic: chaotic-keyring is not signed by the expected key (got: ${fpr:-none})"; return 1; }
-    mkdir -p "$d/x" && bsdtar -xf "$d/k.pkg" -C "$d/x" usr/share/pacman/keyrings \
-        || { warn "chaotic: cannot unpack chaotic-keyring"; return 1; }
-    kr=$d/x/usr/share/pacman/keyrings
-    if ! pacman-key --gpgdir "$CHAOTIC_GPG" --populate-from "$kr" chaotic >/dev/null 2>&1; then
-        # older pacman-key without --populate-from: import the keys and their ownertrust by hand
-        gpg --homedir "$CHAOTIC_GPG" --batch --import "$kr/chaotic.gpg" >/dev/null 2>&1 \
-            || { warn "chaotic: cannot import chaotic.gpg"; return 1; }
-        [[ ! -f $kr/chaotic-trusted ]] || gpg --homedir "$CHAOTIC_GPG" --batch --import-ownertrust "$kr/chaotic-trusted" >/dev/null 2>&1
-    fi
-    # the master keys listed in chaotic-trusted (the packages are signed by one of them, TNE) must also be signed
-    # locally - that is the last step of a real `pacman-key --populate`; without it the key stays "unknown trust".
-    local fpr v bad=0
-    while IFS=: read -r fpr _; do
-        [[ $fpr =~ ^[0-9A-Fa-f]{40}$ ]] || continue
-        pacman-key --gpgdir "$CHAOTIC_GPG" --lsign-key "$fpr" >/dev/null 2>&1 || true
-        v=$(gpg --homedir "$CHAOTIC_GPG" --with-colons --list-keys "$fpr" 2>/dev/null | awk -F: '/^pub/ { print $2; exit }')
-        [[ $v == f || $v == u ]] || { warn "chaotic: key ${fpr: -16} is not trusted after setup (validity '${v:-none}')"; bad=1; }
-    done <"$kr/chaotic-trusted"
-    return $bad
-}
-
-write_chaotic_conf() { # file
-    write_pacman_conf "$1" "Required DatabaseOptional"
-    sed -i "0,/^\[options\]/s||[options]\nGPGDir = $CHAOTIC_GPG|" "$1"
-    cat >>"$1" <<EOF
-
-[chaotic-aur]
-Server = https://cdn-mirror.chaotic.cx/\$repo/\$arch
-EOF
-}
-
-sync_chaotic_db() {
-    mkdir -p "$STATE_DIR/db-chaotic/local"
-    write_chaotic_conf "$STATE_DIR/pacman-chaotic.conf"
-    pacman --config "$STATE_DIR/pacman-chaotic.conf" --dbpath "$STATE_DIR/db-chaotic" --logfile /dev/null \
-        --noconfirm -Sy >/dev/null 2>&1
+# print the packages of <pkg>... that resolve (with all dependencies) against <conf>/<db>; drop the others with a warning
+resolvable_subset() {
+    local conf=$1 db=$2 p _; local -a pkgs miss bad=() left
+    shift 2; pkgs=("$@")
+    for _ in 1 2 3 4; do
+        ((${#pkgs[@]})) || break
+        mapfile -t miss < <(missing_pkgs "$conf" "$db" "${pkgs[@]}")
+        ((${#miss[@]})) || { printf '%s\n' "${pkgs[@]}"; ((${#bad[@]})) && warn "not in the ISO: ${bad[*]}"; return 0; }
+        mapfile -t left < <(printf '%s\n' "${pkgs[@]}" | grep -vxF -f <(printf '%s\n' "${miss[@]}") || true)
+        if ((${#left[@]} == ${#pkgs[@]})); then break; fi   # the culprit is a dependency: test one by one below
+        mapfile -t -O "${#bad[@]}" bad < <(printf '%s\n' "${pkgs[@]}" | grep -xF -f <(printf '%s\n' "${miss[@]}") || true)
+        pkgs=("${left[@]}")
+    done
+    left=()
+    for p in "${pkgs[@]}"; do
+        mapfile -t miss < <(missing_pkgs "$conf" "$db" "$p")
+        if ((${#miss[@]})); then bad+=("$p"); else left+=("$p"); fi
+    done
+    ((${#bad[@]})) && warn "not in the ISO: ${bad[*]}"
+    ((${#left[@]})) && printf '%s\n' "${left[@]}"
+    return 0
 }
 
 build_offline_repo() { # $1 = destination dir
-    local dest=$1 pkgs
-    # shellcheck disable=SC1091
+    local dest=$1 conf db e; local -a core pkgs opt_ok=() opt_bad=()
+    # shellcheck source=/dev/null
     . "$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/packages.sh"
-    mapfile -t pkgs < <(ba_all_offline_pkgs | sort -u)
-    msg "Caching ${#pkgs[@]} packages (+ dependencies) for the offline repo"
-
-    # signatures are downloaded and verified against the host keyring (artix + archlinux);
-    # the .sig files are shipped next to the packages so the installer verifies them again
+    # BLITZART_KERNELS="linux linux-lts": cache only these kernels (smaller ISO); the installer gets the others online
+    if [[ -n ${BLITZART_KERNELS:-} ]]; then read -ra BA_KERNELS <<<"$BLITZART_KERNELS"; info "kernels in the offline repo: ${BA_KERNELS[*]}"; fi
     sync_dl_db
-    cache_packages "$STATE_DIR/pacman-dl.conf" "$STATE_DIR/db" "$dest" "${pkgs[@]}" || die "package download failed"
-
-    # prebuilt AUR dependencies of illogical-impulse from chaotic-aur (best effort)
-    if ((${#BA_II_CHAOTIC_PKGS[@]})); then
-        msg "Caching ${#BA_II_CHAOTIC_PKGS[@]} prebuilt AUR packages from chaotic-aur"
-        if setup_chaotic_dl && sync_chaotic_db; then
-            cache_packages "$STATE_DIR/pacman-chaotic.conf" "$STATE_DIR/db-chaotic" "$dest" "${BA_II_CHAOTIC_PKGS[@]}" \
-                || warn "chaotic-aur caching failed - those packages are fetched at install time instead"
-        else
-            warn "could not set up chaotic-aur for the build - those packages are fetched at install time instead"
-        fi
+    if [[ -f $STATE_DIR/keyring.ok ]] && sync_build_db; then
+        conf=$STATE_DIR/pacman-build.conf; db=$STATE_DIR/db-build
+    else
+        warn "no build keyring: caching artix + arch packages only (chaotic-aur / blackarch / built packages are missing)"
+        conf=$STATE_DIR/pacman-dl.conf; db=$STATE_DIR/db
     fi
+    rm -rf "$dest"; mkdir -p "$dest"
+
+    # 1) the essential set, in one transaction (so the versions/providers fit each other)
+    mapfile -t core < <(ba_core_offline_pkgs | sort -u)
+    msg "Caching ${#core[@]} packages (+ dependencies) for the offline repo"
+    mapfile -t core < <(resolvable_subset "$conf" "$db" "${core[@]}")
+    cache_packages "$conf" "$db" "$dest" "${core[@]}" || die "package download failed"
+
+    # 2) the catalogue, entry by entry (one bad or conflicting entry does not cost the others)
+    msg "Caching the additional-packages catalogue (${#BA_DRIVER_CHOICES[@]} driver sets, ${#BA_EXTRA_CHOICES[@]} apps)"
+    for e in "${BA_DRIVER_CHOICES[@]}" "${BA_EXTRA_CHOICES[@]}"; do
+        mapfile -t pkgs < <(ba_choice_pkgs "$e")
+        if [[ -z $(missing_pkgs "$conf" "$db" "${pkgs[@]}") ]] && cache_packages "$conf" "$db" "$dest" "${pkgs[@]}" 2>/dev/null; then
+            opt_ok+=("${e%%|*}")
+        else
+            opt_bad+=("${e%%|*}")
+        fi
+    done
+    ((${#opt_bad[@]})) && warn "catalogue entries not in the ISO (installable online): ${opt_bad[*]}"
+    info "catalogue: ${#opt_ok[@]} of $((${#opt_ok[@]} + ${#opt_bad[@]})) entries in the ISO"
 
     find "$dest" -maxdepth 1 -name '*.pkg.tar.*' ! -name '*.sig' -print0 \
         | xargs -0 repo-add -q "$dest/blitzart-local.db.tar.zst" >/dev/null
+    offline_selfcheck "$dest"
     info "offline repo: $(find "$dest" -maxdepth 1 -name '*.pkg.tar.*' ! -name '*.sig' | wc -l) signed packages, $(du -sh "$dest" | cut -f1)"
 }
 
-# illogical-impulse (end-4/dots-hyprland): the Arch dependency lists are the `depends`/`makedepends` of the
-# meta-PKGBUILDs in sdata/dist-arch. Split them into: Artix/Arch repos (cached in the ISO), chaotic-aur
-# prebuilt AUR packages (cached in the ISO) and the rest (AUR/sources: fetched at install time by ii itself).
-# PKGBUILDs come from a third-party repo and build-iso runs as root: they are only READ here, never sourced.
-read_ii_depends() {
-    local f prog
-    prog=$(mktemp)
-    cat >"$prog" <<'AWK'
-# Prints the names listed in depends=(...) / makedepends=(...) of a PKGBUILD WITHOUT executing anything.
-# An array that contains a command substitution ($( ) or backticks) is dropped as a whole, with a warning:
-# its contents cannot be known statically, and a partial list would be worse than none.
-function emit(tok) {
-    gsub(/^["\x27]|["\x27]$/, "", tok)
-    if (tok ~ /^[A-Za-z0-9@._+-]+([<>=][^ ]*)?$/) buf = buf tok "\n"
-    else if (tok != "") bad++
-}
-{
-    line = $0; sub(/#.*/, "", line)
-    if (!inarr) {
-        if (match(line, /^(depends|makedepends)\+?=\(/)) { inarr = 1; dyn = 0; buf = ""; bad = 0; line = substr(line, RLENGTH + 1) }
-        else next
-    }
-    if (line ~ /\$\(|`/) dyn = 1
-    if (!dyn && (idx = index(line, ")")) > 0) { line = substr(line, 1, idx - 1); done = 1 }
-    if (!dyn) { n = split(line, t, /[ \t]+/); for (i = 1; i <= n; i++) if (t[i] != "") emit(t[i]) }
-    if (!dyn && done) { printf "%s", buf; if (bad) skipped += bad; inarr = 0; done = 0 }
-    else if (dyn && line ~ /\)[ \t]*$/) { dropped++; inarr = 0; done = 0 }
-}
-END {
-    if (skipped) printf "build-iso: skipped %d non-literal dependency entries in %s\n", skipped, FILENAME > "/dev/stderr"
-    if (dropped) printf "build-iso: dropped %d dependency array(s) with command substitution in %s\n", dropped, FILENAME > "/dev/stderr"
-}
-AWK
-    for f in "$II_DIR"/sdata/dist-arch/illogical-impulse-*/PKGBUILD; do
-        awk -f "$prog" "$f"
-    done | grep -v '^$' || true
-    rm -f "$prog"
-}
-
-prepare_ii_packages() {
-    local out=$STAGE/profile/$PROFILE/live-overlay/usr/lib/blitzart/ii-packages.sh
-    local all=() off=() missing=() chao=() net=() res miss p
-    msg "Reading the illogical-impulse dependency lists"
-    mapfile -t all < <({ read_ii_depends; printf '%s\n' "${II_EXTRA_PKGS[@]}"; } | sed -E 's/[<>=].*//' | sort -u)
-    ((${#all[@]} > 10)) || die "could not read the illogical-impulse dependency lists (repo layout changed?)"
-
-    sync_dl_db
-    res=$(pacman --config "$STATE_DIR/pacman-dl.conf" --dbpath "$STATE_DIR/db" --logfile /dev/null --noconfirm \
-          -Sp "${all[@]}" 2>&1 >/dev/null) || true
-    miss=$(grep -i 'target not found' <<<"$res" | sed 's/.*: //') || true
-    for p in "${all[@]}"; do
-        if grep -qxF "$p" <<<"$miss"; then missing+=("$p"); else off+=("$p"); fi
+# Resolve every package set the installer uses against the offline repo ALONE. The result (blitzart-repo.info) tells
+# blitzinstall whether it may install without network.
+offline_selfcheck() {
+    local dest=$1 conf db miss base_miss=() gui_miss=() base_ok=1 gui_ok=1 name
+    conf=$(mktemp); db=$(mktemp -d)
+    printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n\n[blitzart-local]\nServer = file://%s\n' "$dest" >"$conf"
+    qpac "$conf" "$db" -Sy >/dev/null 2>&1 || { warn "the offline repo cannot be read"; base_ok=0; gui_ok=0; }
+    mapfile -t miss < <(missing_pkgs "$conf" "$db" "${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}" "${BA_REPO_KEYRING_PKGS[@]}" "${BA_REPO_PKGS[@]}")
+    base_miss+=("${miss[@]}")
+    local kernels_ok=0   # each kernel on its own: offline needs at least one, the others can come from the network
+    for name in "${BA_KERNELS[@]}"; do
+        mapfile -t miss < <(missing_pkgs "$conf" "$db" "$name" "$name-headers")
+        if ((${#miss[@]})); then info "kernel $name: not in the ISO (installable online)"; else kernels_ok=$((kernels_ok + 1)); fi
     done
-
-    if ((OFFLINE && ${#missing[@]})) && setup_chaotic_dl && sync_chaotic_db; then
-        res=$(pacman --config "$STATE_DIR/pacman-chaotic.conf" --dbpath "$STATE_DIR/db-chaotic" --logfile /dev/null \
-              --noconfirm -Sp "${missing[@]}" 2>&1 >/dev/null) || true
-        miss=$(grep -i 'target not found' <<<"$res" | sed 's/.*: //') || true
-        for p in "${missing[@]}"; do
-            if grep -qxF "$p" <<<"$miss"; then net+=("$p"); else chao+=("$p"); fi
-        done
-    else
-        net=("${missing[@]}")
-    fi
-
+    ((kernels_ok)) || base_miss+=("kernel")
+    # the apps (kitty, dolphin, brave) are not essential: offline the installer leaves out what is missing
+    local -a gui_ess; mapfile -t gui_ess < <(printf '%s\n' "${BA_GUI_PKGS[@]}" | grep -vxE 'kitty|dolphin|brave-bin')
+    mapfile -t miss < <(missing_pkgs "$conf" "$db" "${gui_ess[@]}" "${BA_II_PKGS[@]}"); gui_miss+=("${miss[@]}")
+    ((II_BUILT)) || gui_miss+=("build:illogical-impulse")
+    for name in "${BR_FAILED[@]}"; do gui_miss+=("build:$name"); done
+    [[ -f $PREBUILT/python.info ]] || gui_miss+=("prebuilt:python")
+    [[ -f $PREBUILT/hyprpm.info ]] || gui_miss+=("prebuilt:hyprpm")
+    ((${#base_miss[@]})) && base_ok=0
+    ((${#gui_miss[@]})) && gui_ok=0
+    ((base_ok)) || gui_ok=0
+    mapfile -t gui_miss < <(printf '%s\n' "${gui_miss[@]}" | sort -u)
     {
-        echo "# generated by build-iso from end-4/dots-hyprland $(git -C "$II_DIR" rev-parse --short HEAD)"
-        echo "BA_II_PKGS=("; for p in "${off[@]}"; do echo "    $p"; done; echo ")"
-        echo "BA_II_CHAOTIC_PKGS=("; for p in "${chao[@]}"; do echo "    $p"; done; echo ")"
-        echo "BA_II_NET_PKGS=("; for p in "${net[@]}"; do echo "    $p"; done; echo ")"
-    } >"$out"
-    info "illogical-impulse: ${#off[@]} packages from the repos, ${#chao[@]} prebuilt from chaotic-aur, ${#net[@]} from AUR/sources at install time"
-    ((${#net[@]})) && info "install-time (AUR/source): ${net[*]}"
-    return 0
+        echo "# written by build-iso $(date -u '+%F %T UTC')"
+        echo "BA_OFFLINE_BASE=$base_ok"
+        echo "BA_OFFLINE_GUI=$gui_ok"
+        echo "BA_OFFLINE_MISSING=\"${base_miss[*]} ${gui_miss[*]}\""
+    } >"$dest/blitzart-repo.info"
+    bsdtar -tf "$dest/blitzart-local.db.tar.zst" | awk -F/ 'NF > 1 && $2 == "desc" { n = split($1, a, "-"); s = a[1]; for (i = 2; i <= n - 2; i++) s = s "-" a[i]; print s }' \
+        | sort -u >"$dest/blitzart-repo.pkgs"
+    rm -rf "$conf" "$db"
+    if ((base_ok && gui_ok)); then ok "offline repo is complete: the installer works without network (graphical option included)"
+    elif ((base_ok)); then warn "offline: the base system is complete, the graphical option still needs the network (${gui_miss[*]})"
+    else warn "offline repo is NOT complete (${base_miss[*]}) - the installer will need the network"; fi
 }
 
 # sddm-slice has Qt6 imports (Qt5Compat.GraphicalEffects) but its metadata.desktop has no QtVersion,
@@ -563,34 +904,30 @@ stage_profile() {
     cp -a "$STAGE/profile/common" "$iso_profiles/common"
     cp -a "$STAGE/profile/$PROFILE" "$iso_profiles/$PROFILE"
 
-    local lo=$iso_profiles/$PROFILE/live-overlay
-    # installer + toolbox
-    install -Dm755 "$STAGE/data/blitz" "$lo/usr/local/bin/blitz"
+    local lo=$iso_profiles/$PROFILE/live-overlay sh=$iso_profiles/$PROFILE/live-overlay/usr/share/blitzart
+    # standalone tools get the shared helpers inlined (they also run on the installed system)
+    inline_common "$STAGE/data/blitz" "$lo/usr/local/bin/blitz" 755
+    inline_common "$STAGE/profile/$PROFILE/live-overlay/usr/share/blitzart/blitzart-hyprpm-setup" "$sh/blitzart-hyprpm-setup" 755
 
-    # dots (fastfetch, eza, hypr, kitty, starship.toml, .zshrc, config.json = illogical-impulse settings); hypr is only installed with the GUI option -> /usr/share/blitzart/dots
-    local d=$lo/usr/share/blitzart/dots
+    # dots (fastfetch, eza, hypr, kitty, starship.toml, .zshrc, config.json = illogical-impulse settings)
+    local d=$sh/dots item
     mkdir -p "$d"
-    local item
     for item in fastfetch eza hypr kitty starship.toml .zshrc config.json; do
         if [[ -e $DOTS_DIR/$item ]]; then cp -a "$DOTS_DIR/$item" "$d/"; else warn "dots repo has no '$item'"; fi
     done
-    # oh-my-zsh -> /usr/share/blitzart/oh-my-zsh (no .git)
-    mkdir -p "$lo/usr/share/blitzart/oh-my-zsh"
-    (cd "$OMZ_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$lo/usr/share/blitzart/oh-my-zsh"
+    # oh-my-zsh, sddm-slice (no .git)
+    mkdir -p "$sh/oh-my-zsh" "$sh/sddm-theme/sddm-slice"
+    (cd "$OMZ_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$sh/oh-my-zsh"
+    (cd "$SDDM_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$sh/sddm-theme/sddm-slice"
+    patch_sddm_theme "$sh/sddm-theme/sddm-slice"
 
-    # sddm-slice theme -> /usr/share/blitzart/sddm-theme/sddm-slice (no .git); used only by the GUI option
-    mkdir -p "$lo/usr/share/blitzart/sddm-theme/sddm-slice"
-    (cd "$SDDM_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$lo/usr/share/blitzart/sddm-theme/sddm-slice"
-    patch_sddm_theme "$lo/usr/share/blitzart/sddm-theme/sddm-slice"
-
-    fetch_cursor_theme "$lo/usr/share/blitzart/cursors"
-    fetch_google_fonts "$lo/usr/share/blitzart/fonts"
+    fetch_cursor_theme "$sh/cursors"
+    fetch_google_fonts "$sh/fonts"
 
     # illogical-impulse + end4-pC, each packed as one archive (with .git so they can be updated later)
     info "packing dots-hyprland and end4-pC into the ISO"
-    mkdir -p "$lo/usr/share/blitzart"
-    tar -C "$II_DIR" -cJf "$lo/usr/share/blitzart/dots-hyprland.tar.xz" . || die "cannot pack dots-hyprland"
-    tar -C "$E4_DIR" -cJf "$lo/usr/share/blitzart/end4-pC.tar.xz" . || die "cannot pack end4-pC"
+    tar -C "$II_DIR" -cJf "$sh/dots-hyprland.tar.xz" . || die "cannot pack dots-hyprland"
+    tar -C "$E4_DIR" -cJf "$sh/end4-pC.tar.xz" . || die "cannot pack end4-pC"
 
     # live user's skel: same dots, so the tty session looks like the installed system
     local skel=$lo/etc/skel
@@ -607,6 +944,21 @@ stage_profile() {
     [[ -z $dangling ]] || die "dangling symlinks in the profile (cp would fail): $dangling"
 
     if ((OFFLINE && !QUERY)); then
+        # third-party keyrings for the live system's pacman (blitzinstall: pacman-key --populate ...)
+        if [[ -f $STATE_DIR/keyring.ok ]]; then
+            install -d "$lo/usr/share/pacman/keyrings"
+            cp "$KEYRINGS"/* "$lo/usr/share/pacman/keyrings/"
+        fi
+        # prebuilt Python + wheels and Hyprland plugins
+        if [[ -f $PREBUILT/python.info ]]; then
+            install -Dm644 "$PREBUILT/python.info" "$sh/prebuilt/python.info"
+            install -m644 "$PREBUILT/python.tar.zst" "$sh/prebuilt/"
+            cp -r "$PREBUILT/wheels" "$sh/prebuilt/wheels"
+        fi
+        if [[ -f $PREBUILT/hyprpm.info ]]; then
+            install -Dm644 "$PREBUILT/hyprpm.info" "$sh/prebuilt/hyprpm.info"
+            install -m644 "$PREBUILT/hyprpm.tar.zst" "$sh/prebuilt/"
+        fi
         build_offline_repo "$lo/opt/blitzart/repo"
     fi
     chown -R "$REAL_USER":"$(id -gn "$REAL_USER")" "$WORKSPACE" 2>/dev/null || true
@@ -614,17 +966,38 @@ stage_profile() {
 
 # ------------------------------------------------------------------ main
 main() {
+    ba_banner
+    echo "  ISO builder"
+    local t0=$SECONDS steps=6 step=0
+    ((PREBUILD)) && steps=7
+    ba_step $((++step)) "$steps" "Build dependencies"
     check_deps
     extract_payload
+
+    ba_step $((++step)) "$steps" "Sources"
     sync_repo "$DOTS_URL" "$DOTS_DIR" "dots" "${BLITZART_DOTS_REF:-}"
     sync_repo "$OMZ_URL" "$OMZ_DIR" "oh-my-zsh" "$(pin "$PIN_OMZ")"
     sync_repo "$SDDM_URL" "$SDDM_DIR" "sddm-slice theme" "$(pin "$PIN_SDDM")"
     sync_repo "$II_URL" "$II_DIR" "illogical-impulse (dots-hyprland)" "$(pin "$PIN_II")"
     git -C "$II_DIR" submodule update --init --recursive --depth 1 -q || warn "dots-hyprland submodules could not be fetched"
     sync_repo "$E4_URL" "$E4_DIR" "end4-pC" "$(pin "$PIN_E4")"
+
+    ba_step $((++step)) "$steps" "Repositories and keyrings"
     install_artools_conf
-    prepare_ii_packages
+    sync_dl_db
+    ((OFFLINE && !QUERY)) && setup_build_keyring
+
+    if ((PREBUILD)); then
+        ba_step $((++step)) "$steps" "Building packages, Python and Hyprland plugins (chroot)"
+        prebuild
+    fi
+    ((PREBUILD)) || rm -f "$PREBUILT"/*.info   # never ship results of an earlier build that this one did not make
+    write_ii_packages
+
+    ba_step $((++step)) "$steps" "Checking package names"
     check_package_names
+
+    ba_step $((++step)) "$steps" "Staging the profile and the offline repo"
     stage_profile
 
     if ((QUERY)); then
@@ -632,12 +1005,14 @@ main() {
         buildiso -p "$PROFILE" -i "$INIT" -q || true
         return 0
     fi
-    msg "Building BlitzArt ISO (buildiso -p $PROFILE -i $INIT)"
+    ba_step $((++step)) "$steps" "Building the ISO (buildiso -p $PROFILE -i $INIT)"
     buildiso -p "$PROFILE" -i "$INIT"
 
     local iso
     iso=$(find "$WORKSPACE/iso" /var/lib/artools/iso "$REAL_HOME/artools-workspace/iso" -name '*.iso' -newer "$STAGE" 2>/dev/null | sort | tail -n1 || true)
-    if [[ -n $iso ]]; then msg "Done: $iso"; else msg "Build finished - look for the ISO under $WORKSPACE/iso or /var/lib/artools/iso"; fi
+    echo
+    if [[ -n $iso ]]; then ok "ISO: $iso ($(du -h "$iso" | cut -f1))"; else msg "Build finished - look for the ISO under $WORKSPACE/iso or /var/lib/artools/iso"; fi
+    info "build time: $(((SECONDS - t0) / 60)) min"
 }
 
 main "$@"

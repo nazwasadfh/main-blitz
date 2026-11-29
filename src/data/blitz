@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# blitz - system toolbox for blitzArt
+# blitz - system toolbox for BlitzArt
 # Base: Artix (dinit) | btrfs + snapper + grub-btrfs | repos: artix, arch, blackarch, chaotic-aur
 #
 # Usage: blitz <command> [options]      (see: blitz help, blitz <command> --help)
 
 set -uo pipefail
 
-readonly VERSION="0.1.0"
+readonly VERSION="0.2.0"
 readonly LOG_FILE="/var/log/blitz.log"
 readonly SEP=$'\037'   # field separator used for internal snapshot tables
 
@@ -29,18 +29,9 @@ SNAP_IDS=()
 PICKED=()
 LIST_LIMIT=0
 
-# ---------- colors / helpers ----------
-if [[ -t 1 ]]; then
-    B=$'\e[1m'; R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; C=$'\e[36m'; N=$'\e[0m'
-else
-    B="" R="" G="" Y="" C="" N=""
-fi
-msg()  { printf '%s==>%s %s%s%s\n' "$G" "$N" "$B" "$*" "$N"; }
-info() { printf '%s  ->%s %s\n' "$C" "$N" "$*"; }
-ok()   { printf '%s  ok%s %s\n' "$G" "$N" "$*"; }
-warn() { printf '%s==> WARNING:%s %s\n' "$Y" "$N" "$*" >&2; }
-die()  { printf '%s==> ERROR:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
-have() { command -v "$1" >/dev/null 2>&1; }
+# ---------- helpers ----------
+# shared helpers (msg info ok warn die have, colours): inlined by build-iso from /usr/lib/blitzart/common.sh
+source /usr/lib/blitzart/common.sh   # @@COMMON@@
 
 ask()     { local a; read -r -p "$1 [y/N] " a </dev/tty || return 1; [[ $a =~ ^[Yy]([Ee][Ss])?$ ]]; }
 confirm() { (( ASSUME_YES )) && return 0; ask "$1"; }
@@ -432,9 +423,10 @@ update_hyprpm_plugins() { # $1 = `pacman -Q hyprland` before the upgrade
     after=$(pacman -Q hyprland 2>/dev/null || true)
     [[ -n $after && $after != "$before" ]] || return 0
     have blitzart-hyprpm-setup || return 0
-    if [[ -z $REAL_USER || $REAL_USER == root ]] || [[ ! -d $(getent passwd "$REAL_USER" | cut -d: -f6)/.local/share/hyprpm ]]; then
-        return 0
-    fi
+    [[ -n $REAL_USER && $REAL_USER != root ]] || return 0
+    local h; h=$(getent passwd "$REAL_USER" | cut -d: -f6)
+    # the user has hyprpm plugins: BlitzArt's marker, or hyprpm's own state (new: /var/cache/hyprpm/<user>, old: ~/.local/share/hyprpm)
+    [[ -f $h/.local/state/blitzart/hyprpm.ok || -d /var/cache/hyprpm/$REAL_USER || -d $h/.local/share/hyprpm ]] || return 0
     msg "Hyprland was upgraded - rebuilding the hyprpm headers and plugins for $REAL_USER"
     sudo -u "$REAL_USER" -i blitzart-hyprpm-setup --update \
         || warn "hyprpm update failed: run 'blitzart-hyprpm-setup --update' as $REAL_USER (the plugins load only after it succeeds)."
@@ -478,7 +470,7 @@ cmd_update() {
 
     need_root
     start_log
-    msg "Updating blitzArt using blitz update"
+    msg "Updating BlitzArt using blitz update"
     detect_system
     msg "Detected: $DISTRO (init: $INIT)"
 
@@ -1032,7 +1024,7 @@ health_btrfs() {
 }
 
 health_disk() {
-    local mp pct avail d res seen=" "
+    local mp pct avail d res
     for mp in / /home /boot /boot/efi /.snapshots /var; do
         mountpoint -q "$mp" || [[ $mp == / ]] || continue
         read -r pct avail < <(df --output=pcent,avail -m "$mp" 2>/dev/null | tail -1 | tr -d '%')
@@ -1176,7 +1168,7 @@ cmd_health() {
     done
     (( H_FIX )) && need_root
     detect_system
-    (( H_JSON || H_QUIET )) || msg "Checking blitzArt health"
+    (( H_JSON || H_QUIET )) || msg "Checking BlitzArt health"
 
     for s in $H_SECTIONS; do
         section_enabled "$s" || continue
@@ -1363,8 +1355,8 @@ cmd_pacnew() {
     local mode=list files f
     while (( $# )); do
         case $1 in
-            -d|--diff)  mode=diff ;;
-            -m|--merge) mode=merge ;;
+            -d|--diff)  mode="diff" ;;
+            -m|--merge) mode="merge" ;;
             -h|--help)  usage_pacnew; return 0 ;;
             *) die "Unknown option: $1" ;;
         esac
@@ -1593,7 +1585,7 @@ cmd_info() {
     detect_system
     kv() { printf '  %s%-15s%s %s\n' "$B" "$1" "$N" "$2"; }
     local b last repos aur cpu mem sn
-    msg "blitzArt system information"
+    msg "BlitzArt system information"
     kv "blitz"     "$VERSION"
     kv "OS"        "${PRETTY_NAME:-${NAME:-unknown}}"
     kv "Kernel"    "$(uname -r)"
@@ -1625,7 +1617,7 @@ cmd_info() {
 #  main
 # ======================================================================
 usage_main() { cat <<EOF
-blitz $VERSION - system toolbox for blitzArt
+blitz $VERSION - system toolbox for BlitzArt
 
 Usage: blitz <command> [options]
 

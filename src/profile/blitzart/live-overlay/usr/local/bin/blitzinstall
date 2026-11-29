@@ -3,18 +3,29 @@
 # UEFI + GPT only | btrfs (@, @snapshots, @pkg) | GRUB + grub-btrfs | dinit
 set -uo pipefail
 
-readonly VERSION="0.1.0"
+readonly VERSION="0.2.0"
 readonly MNT=/mnt
 readonly LOG=/var/log/blitzinstall.log
 readonly SHARE=/usr/share/blitzart
-readonly REPO_DIR=/opt/blitzart/repo
+readonly REPO_DIR=/opt/blitzart/repo        # the ISO's offline repo (live system)
+readonly TREPO=/opt/blitzart/repo           # the same repo, bind-mounted into the target while installing
 readonly TITLE="BlitzArt installer $VERSION"
 readonly BTRFS_OPTS="noatime,compress=zstd:3,space_cache=v2"
 
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
+. /usr/lib/blitzart/common.sh
+# shellcheck source=/dev/null
 . /usr/lib/blitzart/packages.sh
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . /usr/lib/blitzart/dots.sh
+
+# what the offline repo covers (written by build-iso; missing file = no offline repo)
+BA_OFFLINE_BASE=0; BA_OFFLINE_GUI=0; BA_OFFLINE_MISSING=""
+# shellcheck source=/dev/null
+[[ -r $REPO_DIR/blitzart-repo.info ]] && . "$REPO_DIR/blitzart-repo.info"
+
+export DIALOGRC=$SHARE/dialogrc
+export BA_WARN_LOG=/tmp/blitzinstall-warnings.log   # every warn() also lands here (summary at the end)
 
 # ---------------------------------------------------------------- state
 HOSTNAME_V="blitzart"
@@ -22,17 +33,14 @@ DISK=""; PART_MODE="auto"; ESP_PART=""; ROOT_PART=""; FORMAT_ESP=1
 KERNELS=(linux)
 ROOT_PW=""; USER_NAME=""; USER_PW=""
 TZ_V="UTC"; LOCALE_V="en_US.UTF-8"; KEYMAP_V="us"
-EXTRA_PKGS=""
-GUI=0   # "Install graphical stuff (EXPERIMENTAL)", default No
+EXTRA_PKGS=""      # typed in by the user (any repo, from the network if not on the ISO)
+SKIP_PKGS=" "      # offline: additional packages the user chose to leave out (not on the ISO)
+EXTRA_SEL=()       # picked from the catalogue (packages.sh: BA_DRIVER_CHOICES / BA_EXTRA_CHOICES), as "d<n>" / "a<n>"
+GUI=0      # "Install graphical stuff (EXPERIMENTAL)", default No
+NET=0      # internet reachable (checked at start, re-checked from the menu)
+UPGRADE=1  # with network: update to the newest packages at the end of the installation
 
 # ---------------------------------------------------------------- helpers
-C=$'\e[36m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; B=$'\e[1m'; N=$'\e[0m'
-msg()  { printf '%s==>%s %s%s%s\n' "$G" "$N" "$B" "$*" "$N"; }
-info() { printf '%s  ->%s %s\n' "$C" "$N" "$*"; }
-warn() { printf '%s==> WARNING:%s %s\n' "$Y" "$N" "$*" >&2; }
-die()  { printf '%s==> ERROR:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
-have() { command -v "$1" >/dev/null 2>&1; }
-
 [[ $EUID -eq 0 ]] || { have sudo && exec sudo -E "$0" "$@"; die "Run as root."; }
 have dialog || die "dialog is missing."
 
@@ -61,20 +69,51 @@ preflight() {
 have_net() {
     getent hosts artixlinux.org >/dev/null 2>&1 && curl -fsS -m 8 -o /dev/null https://artixlinux.org
 }
+net_check() { if have_net; then NET=1; else NET=0; fi; }
+has_local() { grep -qxF "$1" "$REPO_DIR/blitzart-repo.pkgs" 2>/dev/null; }
 
-ensure_net() {
+net_menu() {
     local choice
-    while ! have_net; do
-        choice=$(DLG --stdout --title "Network required" --menu "No internet connection.\nBlitzArt installs from the network." 12 62 3 \
-            1 "Configure network (nmtui)" \
-            2 "Retry" \
-            3 "Abort") || { clear; exit 1; }
+    while :; do
+        net_check
+        ((NET)) && return 0
+        if ((BA_OFFLINE_BASE)); then
+            choice=$(DLG --stdout --title "Network" --menu "No internet connection.\n\nThis ISO carries every package: you can install OFFLINE.\n$( ((BA_OFFLINE_GUI)) && echo "The graphical option works offline too." || echo "The graphical option needs the network on this ISO.")" 15 66 3 \
+                o "Install offline" \
+                n "Configure network (nmtui)" \
+                r "Retry") || { clear; exit 1; }
+        else
+            choice=$(DLG --stdout --title "Network required" --menu "No internet connection.\nThis ISO has no complete offline repo, so BlitzArt installs from the network." 13 66 3 \
+                n "Configure network (nmtui)" \
+                r "Retry" \
+                a "Abort") || { clear; exit 1; }
+        fi
         case $choice in
-            1) nmtui ;;
-            2) ;;
-            3) clear; exit 1 ;;
+            o) return 0 ;;
+            n) nmtui ;;
+            a) clear; exit 1 ;;
         esac
     done
+}
+
+welcome() {
+    local off
+    if ((BA_OFFLINE_BASE && BA_OFFLINE_GUI)); then off="complete (base + graphical)"
+    elif ((BA_OFFLINE_BASE)); then off="base system"
+    else off="none"; fi
+    DLG --colors --no-collapse --title "Welcome" --msgbox \
+"\Z5\Zb    ____  ___ __        ___         __
+   / __ )/ (_) /_____  /   |  _____/ /_
+  / __  / / / __/_  / / /| | / ___/ __/
+ / /_/ / / / /_  / /_/ ___ |/ /  / /_
+/_____/_/_/\\__/ /___/_/  |_/_/   \\__/\Zn
+
+  Artix + dinit | btrfs + snapper | GRUB + grub-btrfs
+
+  Offline packages on this ISO: \Zb$off\Zn
+  Network: \Zb$( ((NET)) && echo online || echo offline)\Zn
+
+  Next: configure the installation, then choose >> Install." 18 70
 }
 
 # ---------------------------------------------------------------- menu pickers
@@ -148,16 +187,84 @@ cfg_disk() {
     DISK=$d; PART_MODE=$mode
 }
 
+# ---- where packages come from: the ISO's repo, or the network
+# iso_pkg: installed in the early phases - it is on the ISO (or this ISO has no offline repo at all: then everything
+# comes from the network anyway, as before)
+iso_pkg() { [[ ! -f $REPO_DIR/blitzart-repo.pkgs ]] || has_local "$1"; }
+iso_all() { local p; for p in "$@"; do iso_pkg "$p" || return 1; done; }
+src_tag() { if iso_all "$@"; then echo "[ISO]"; else echo "[online]"; fi; }
+
 cfg_kernels() {
-    local sel
-    sel=$(DLG --stdout --title "Kernels" --checklist "Select kernel(s) (space = toggle):" 13 60 4 \
-        linux     "Mainline (default)"   "$([[ " ${KERNELS[*]} " == *" linux "* ]] && echo on || echo off)" \
-        linux-lts "Long term support"    "$([[ " ${KERNELS[*]} " == *" linux-lts "* ]] && echo on || echo off)" \
-        linux-zen "Zen (desktop tuned)"  "$([[ " ${KERNELS[*]} " == *" linux-zen "* ]] && echo on || echo off)") || return
+    local sel e k items=()
+    for e in "${BA_KERNEL_CHOICES[@]}"; do
+        k=${e%%|*}
+        items+=("$k" "$(printf '%-28s %s' "${e#*|}" "$(src_tag "$k" "$k-headers")")" \
+                "$([[ " ${KERNELS[*]} " == *" $k "* ]] && echo on || echo off)")
+    done
+    sel=$(DLG --stdout --title "Kernels" --checklist "Select kernel(s) (space = toggle).\n[ISO] = on this ISO, [online] = needs the network." 14 66 5 "${items[@]}") || return
     # shellcheck disable=SC2206
     sel=(${sel//\"/})
     ((${#sel[@]})) || { msgbox "Select at least one kernel."; return; }
     KERNELS=("${sel[@]}")
+}
+
+# GPUs on this machine -> catalogue keys of their driver sets (d1 AMD, d2 Intel, d3 NVIDIA), from /sys (no pciutils needed)
+detect_gpu_drivers() {
+    local d c v
+    for d in /sys/bus/pci/devices/*; do
+        c=$(cat "$d/class" 2>/dev/null) || continue
+        [[ $c == 0x03* ]] || continue
+        v=$(cat "$d/vendor" 2>/dev/null)
+        case $v in
+            0x1002) echo d1 ;;
+            0x8086) echo d2 ;;
+            0x10de) echo d3 ;;
+        esac
+    done | sort -u
+}
+
+# catalogue key -> its packages
+choice_pkgs() {
+    local key=$1 i=${1:1} e
+    case $key in
+        d*) e=${BA_DRIVER_CHOICES[i - 1]:-} ;;
+        a*) e=${BA_EXTRA_CHOICES[i - 1]:-} ;;
+    esac
+    [[ -n $e ]] && ba_choice_pkgs "$e"
+    return 0
+}
+# all additional packages: catalogue picks + typed ones (one per line, unique)
+extra_pkgs() {
+    local k x; local -a typed
+    for k in "${EXTRA_SEL[@]}"; do choice_pkgs "$k"; done
+    read -ra typed <<<"$EXTRA_PKGS"
+    for x in "${typed[@]}"; do echo "$x"; done
+} 2>/dev/null
+extra_summary() {
+    local n; n=$(extra_pkgs | sort -u | grep -c .) || true
+    ((n)) && echo "$n packages" || echo none
+}
+
+cfg_extra() {
+    local items=() i e key sel x pk
+    for i in "${!BA_DRIVER_CHOICES[@]}"; do
+        e=${BA_DRIVER_CHOICES[i]}; key=d$((i + 1))
+        mapfile -t pk < <(ba_choice_pkgs "$e")
+        items+=("$key" "$(printf '%-48s %s' "${e#*|}" "$(src_tag "${pk[@]}")")" "$([[ " ${EXTRA_SEL[*]} " == *" $key "* ]] && echo on || echo off)")
+    done
+    for i in "${!BA_EXTRA_CHOICES[@]}"; do
+        e=${BA_EXTRA_CHOICES[i]}; key=a$((i + 1))
+        mapfile -t pk < <(ba_choice_pkgs "$e")
+        items+=("$key" "$(printf '%-48s %s' "${e#*|}" "$(src_tag "${pk[@]}")")" "$([[ " ${EXTRA_SEL[*]} " == *" $key "* ]] && echo on || echo off)")
+    done
+    sel=$(DLG --stdout --title "Additional packages" --checklist \
+"Pick what to install (space = toggle). d* = graphics drivers (pre-ticked for the GPUs found here).
+[ISO] = on this ISO, [online] = downloaded during the installation." 24 90 16 "${items[@]}") || return
+    # shellcheck disable=SC2206
+    EXTRA_SEL=(${sel//\"/})
+    x=$(input "Additional packages" "More packages (space separated, any enabled repo - from the network if not on the ISO):" "$EXTRA_PKGS") || return
+    if valid_pkg_list "$x"; then EXTRA_PKGS=$x
+    else msgbox "Invalid package name. Allowed: letters, digits and @ . _ + - (no leading dash)."; fi
 }
 
 cfg_timezone() {
@@ -213,7 +320,7 @@ cfg_gui() {
   - SDDM (theme: sddm-slice), enabled at boot
   - Hyprland + illogical-impulse (end-4) + end4-pC
   - your hypr config on top of it
-  - kitty, dolphin, brave (downloaded)\n
+  - kitty, dolphin, brave, Hyprland plugins (all from the ISO)\n
 This is experimental. Choose No for the plain console system." 17 66; then
         GUI=1
     else
@@ -222,14 +329,16 @@ This is experimental. Choose No for the plain console system." 17 66; then
 }
 
 main_menu() {
-    local choice disk_s gui_s
+    local choice disk_s gui_s net_s upd_s
     while :; do
         if [[ -z $DISK ]]; then disk_s="(not set)"
         elif [[ $PART_MODE == auto ]]; then disk_s="auto: $DISK"
         else disk_s="manual: $ESP_PART + $ROOT_PART"; fi
         ((GUI)) && gui_s=Yes || gui_s=No
+        if ((NET)); then net_s=online; elif ((BA_OFFLINE_BASE)); then net_s="offline (install from the ISO)"; else net_s=offline; fi
+        if ((!NET)); then upd_s="- (offline)"; elif ((UPGRADE)); then upd_s=Yes; else upd_s=No; fi
         choice=$(DLG --stdout --title "BlitzArt Linux" --cancel-label "Abort" --menu \
-            "Configure the installation, then choose Install." 24 76 12 \
+            "Configure the installation, then choose >> Install." 21 76 13 \
             1 "Hostname              [$HOSTNAME_V]" \
             2 "Disk configuration    [$disk_s]" \
             3 "Kernels               [${KERNELS[*]}]" \
@@ -237,8 +346,10 @@ main_menu() {
             5 "User account          [$(status "$USER_NAME")]" \
             6 "Timezone              [$TZ_V]" \
             7 "Locale / keymap       [$LOCALE_V / $KEYMAP_V]" \
-            8 "Additional packages   [${EXTRA_PKGS:-none}]" \
+            8 "Additional packages   [$(extra_summary)]" \
             9 "Install graphical stuff (EXPERIMENTAL)  [$gui_s]" \
+            n "Network               [$net_s]" \
+            u "Update at the end     [$upd_s]" \
             i ">> Install" \
             0 "Abort") || { clear; exit 0; }
         case $choice in
@@ -249,9 +360,10 @@ main_menu() {
             5) cfg_user ;;
             6) cfg_timezone ;;
             7) cfg_locale ;;
-            8) local x; x=$(input "Additional packages" "Extra packages (space separated, from any enabled repo):" "$EXTRA_PKGS") \
-                   && { valid_pkg_list "$x" && EXTRA_PKGS=$x || msgbox "Invalid package name. Allowed: letters, digits and @ . _ + - (no leading dash)."; } ;;
+            8) cfg_extra ;;
             9) cfg_gui ;;
+            n) nmtui; net_check ;;
+            u) if ((NET)); then UPGRADE=$((!UPGRADE)); else msgbox "Offline: the packages from the ISO are installed.\nUpdate later with: blitz update"; fi ;;
             i) validate && return 0 ;;
             0) clear; exit 0 ;;
         esac
@@ -264,14 +376,43 @@ validate() {
     [[ -n $ROOT_PW ]]   || miss+=("root password")
     [[ -n $USER_NAME ]] || miss+=("user account")
     if ((${#miss[@]})); then msgbox "Still missing: ${miss[*]}"; return 1; fi
+    if ((!NET)); then   # offline: what is not on the ISO needs the network - or is left out
+        ((BA_OFFLINE_BASE)) || { msgbox "No network and no complete offline repo on this ISO.\nConfigure the network first."; return 1; }
+        if ((GUI && !BA_OFFLINE_GUI)); then
+            msgbox "The graphical option needs the network on this ISO\n(missing: ${BA_OFFLINE_MISSING:-?}).\nConnect to the network or disable it."; return 1
+        fi
+        local k x off_k=() off_x=() keep_k=() choice
+        for k in "${KERNELS[@]}"; do if iso_all "$k" "$k-headers"; then keep_k+=("$k"); else off_k+=("$k"); fi; done
+        while read -r x; do [[ -n $x ]] && ! iso_pkg "$x" && off_x+=("$x"); done < <(extra_pkgs | sort -u)
+        if ((${#off_k[@]} + ${#off_x[@]})); then
+            choice=$(DLG --stdout --title "Not on this ISO" --menu "These need the network:\n\n${off_k[*]:+Kernels:  ${off_k[*]}\n}${off_x[*]:+Packages: ${off_x[*]}\n}" 16 76 3 \
+                n "Configure the network (nmtui), then install them" \
+                s "Skip them (install the rest offline)" \
+                b "Back to the menu") || return 1
+            case $choice in
+                n) nmtui; net_check; ((NET)) || { msgbox "Still offline."; return 1; } ;;
+                s) ((${#keep_k[@]})) || { msgbox "None of the selected kernels is on the ISO - select one marked [ISO]."; return 1; }
+                   KERNELS=("${keep_k[@]}")
+                   SKIP_PKGS=" ${off_x[*]} " ;;
+                *) return 1 ;;
+            esac
+        fi
+    fi
     local summary="Disk:     $DISK ($PART_MODE)\nHostname: $HOSTNAME_V\nKernels:  ${KERNELS[*]}\nUser:     $USER_NAME\nTimezone: $TZ_V\nLocale:   $LOCALE_V / $KEYMAP_V"
     ((GUI)) && summary+="\nGraphical: Yes (EXPERIMENTAL: SDDM, Hyprland, illogical-impulse, end4-pC, kitty, dolphin, brave)"
+    local nx k p net_list=(); nx=$(extra_pkgs | sort -u | grep -c .) || true
+    ((nx)) && summary+="\nExtra:    $nx packages ($(extra_summary))"
+    for k in "${KERNELS[@]}"; do iso_all "$k" "$k-headers" || net_list+=("$k"); done
+    while read -r p; do [[ -n $p && $SKIP_PKGS != *" $p "* ]] && ! iso_pkg "$p" && net_list+=("$p"); done < <(extra_pkgs | sort -u)
+    ((${#net_list[@]})) && summary+="\nOnline:   ${net_list[*]:0:8}$( ((${#net_list[@]} > 8)) && echo " (+$((${#net_list[@]} - 8)) more)")"
+    if ((NET)); then summary+="\nNetwork:  online$( ((UPGRADE)) && echo ', update to the newest packages at the end')"
+    else summary+="\nNetwork:  offline (everything from the ISO)"; fi
     if [[ $PART_MODE == auto ]]; then
         summary+="\n\n!! ALL DATA ON $DISK WILL BE DESTROYED (blkdiscard + new GPT) !!"
     else
         summary+="\n\n!! $ROOT_PART WILL BE FORMATTED !!"
     fi
-    yesno "$summary\n\nProceed?" "Final confirmation"
+    DLG --title "Final confirmation" --defaultno --yesno "$summary\n\nProceed?" 20 76
 }
 
 # ---------------------------------------------------------------- install phases
@@ -307,7 +448,7 @@ phase_disk() {
     chmod 750 "$MNT/.snapshots"
 }
 
-write_install_conf() { # pacman.conf used by basestrap: local repo first, then artix + arch
+write_install_conf() { # pacman.conf used by basestrap: the ISO's repo first, then (with network) artix + arch
     local f=$1
     {
         cat <<'EOF'
@@ -326,6 +467,7 @@ EOF
         if [[ -f $REPO_DIR/blitzart-local.db.tar.zst || -f $REPO_DIR/blitzart-local.db ]]; then
             printf '[blitzart-local]\nSigLevel = Required DatabaseOptional\nServer = file://%s\n\n' "$REPO_DIR"
         fi
+        ((NET)) || return 0   # offline: the ISO's repo only (an unreachable mirror would fail the sync)
         cat <<'EOF'
 [system]
 Include = /etc/pacman.d/mirrorlist
@@ -343,18 +485,73 @@ Include = /etc/pacman.d/mirrorlist-arch
 Include = /etc/pacman.d/mirrorlist-arch
 EOF
     } >"$f"
+    return 0
+}
+
+# The live keyring: artix + archlinux, and the keyrings build-iso shipped (chaotic-aur, blackarch, the BlitzArt key that
+# signed the packages built for this ISO). basestrap copies it into the new system.
+live_keyrings() {
+    local k ks=(artix archlinux)
+    for k in chaotic blackarch blitzart; do [[ -f /usr/share/pacman/keyrings/$k.gpg ]] && ks+=("$k"); done
+    pacman-key --init >/dev/null 2>&1 || true
+    pacman-key --populate "${ks[@]}" >/dev/null 2>&1 || warn "keyring populate reported problems"
+    info "keyrings: ${ks[*]}"
+}
+
+# ---- installing into the target: `tpac pkg...` = pacman -S inside the new system with the ISO's repo FIRST
+# (bind-mounted at $TREPO) and, with network, the system's own repos after it. Used by every phase until the final
+# upgrade; after it, plain `ach pacman` is used (the ISO's older packages must not downgrade anything).
+tpac_conf() {
+    local conf=$MNT/etc/pacman.d/blitzart-install.conf sec=""
+    if [[ -f $REPO_DIR/blitzart-local.db.tar.zst ]]; then
+        mkdir -p "$MNT$TREPO"
+        mountpoint -q "$MNT$TREPO" || mount --bind "$REPO_DIR" "$MNT$TREPO" || warn "cannot expose the ISO's repo to the new system"
+        sec=$(printf '[blitzart-local]\nSigLevel = Required DatabaseOptional\nServer = file://%s\n' "$TREPO")
+    fi
+    if ((NET)); then
+        awk -v sec="$sec" '!d && /^\[/ && $0 != "[options]" { if (sec != "") printf "%s\n\n", sec; d = 1 } { print }' "$MNT/etc/pacman.conf" >"$conf"
+    else
+        awk '/^\[/ && $0 != "[options]" { exit } { print }' "$MNT/etc/pacman.conf" >"$conf"
+        printf '%s\n' "$sec" >>"$conf"
+    fi
+}
+tpac() {
+    tpac_conf
+    ach pacman --config /etc/pacman.d/blitzart-install.conf -Sy --noconfirm --needed "$@"
+}
+# tpac_each pkg...: one transaction; if that fails, package by package, so one missing/broken package does not take
+# the others with it. Returns 1 if anything was left out (warned).
+tpac_each() {
+    local -a want=() gone=(); local p bad=()
+    for p in "$@"; do if ((NET)) || iso_pkg "$p"; then want+=("$p"); else gone+=("$p"); fi; done
+    ((${#gone[@]})) && warn "not on the ISO and offline - left out: ${gone[*]}"
+    set -- "${want[@]}"
+    (($#)) || return 0
+    tpac "$@" && return 0
+    warn "installing ${#} packages together failed - trying them one by one"
+    for p in "$@"; do tpac "$p" >/dev/null 2>&1 || bad+=("$p"); done
+    ((${#bad[@]})) || return 0
+    warn "could not install: ${bad[*]}"
+    return 1
+}
+tpac_done() {
+    rm -f "$MNT/etc/pacman.d/blitzart-install.conf" "$MNT"/var/lib/pacman/sync/blitzart-local.*
+    mountpoint -q "$MNT$TREPO" && umount "$MNT$TREPO"
+    rmdir "$MNT$TREPO" "$MNT/opt/blitzart" 2>/dev/null
+    return 0
 }
 
 phase_base() {
     msg "Preparing keyrings"
-    pacman-key --init >/dev/null 2>&1 || true
-    pacman-key --populate artix archlinux >/dev/null 2>&1 || warn "keyring populate reported problems"
+    live_keyrings
 
     write_install_conf "$PACCONF"
-    local pkgs=("${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}" "${KERNELS[@]}")
-    local -a extra; read -ra extra <<<"$EXTRA_PKGS"
-    pkgs+=("${extra[@]}")
-    local k; for k in "${KERNELS[@]}"; do pkgs+=("$k-headers"); done   # DKMS needs them
+    # kernels on the ISO now; the others (network) after the final update, in phase_online
+    local pkgs=("${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}") k
+    for k in "${KERNELS[@]}"; do
+        if iso_all "$k" "$k-headers"; then pkgs+=("$k" "$k-headers")   # headers: DKMS needs them
+        else ONLINE_PKGS+=("$k" "$k-headers"); fi
+    done
     msg "Installing base system (${#pkgs[@]} packages)"
     basestrap -C "$PACCONF" "$MNT" "${pkgs[@]}" || die "basestrap failed"
 
@@ -544,39 +741,93 @@ EOF
     return $rc
 }
 
-phase_repos() { # chaotic-aur + blackarch: keys and pacman.conf entries only (the upgrade is phase_upgrade)
+# chaotic-aur + blackarch (+ paru). Offline: keyrings and mirrorlists are packages in the ISO's repo, verified with the
+# keyrings build-iso shipped. Without them (an ISO built with --no-offline-repo) the online way is used.
+phase_repos() {
     msg "Adding chaotic-aur and blackarch"
+    local k p ks=(artix archlinux) local_pkgs=()
+    for p in "${BA_REPO_KEYRING_PKGS[@]}"; do has_local "$p" && local_pkgs+=("$p"); done
+    if ((${#local_pkgs[@]})); then
+        tpac "${local_pkgs[@]}" || warn "could not install ${local_pkgs[*]} from the ISO"
+    fi
+    for k in chaotic blackarch blitzart; do [[ -f $MNT/usr/share/pacman/keyrings/$k.gpg ]] && ks+=("$k"); done
     ach pacman-key --init >/dev/null 2>&1
-    ach pacman-key --populate artix archlinux >/dev/null 2>&1
+    ach pacman-key --populate "${ks[@]}" >/dev/null 2>&1 || warn "pacman-key --populate ${ks[*]} reported problems"
 
     # chaotic-aur
-    if ach pacman-key --recv-key 3056513887B78AEB --keyserver keyserver.ubuntu.com \
+    if [[ -f $MNT/etc/pacman.d/chaotic-mirrorlist && -f $MNT/usr/share/pacman/keyrings/chaotic.gpg ]]; then
+        :
+    elif ((NET)) && ach pacman-key --recv-key 3056513887B78AEB --keyserver keyserver.ubuntu.com \
        && ach pacman-key --lsign-key 3056513887B78AEB \
        && ach pacman -U --noconfirm \
             https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst \
             https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst; then
-        printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n' >>"$MNT/etc/pacman.conf"
+        :
     else
         warn "chaotic-aur setup failed - add it later"
     fi
+    # (the Server line after the Include is only a fallback, should every mirror in the list be commented out)
+    [[ -f $MNT/etc/pacman.d/chaotic-mirrorlist ]] \
+        && printf '\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\nServer = https://cdn-mirror.chaotic.cx/$repo/$arch\n' >>"$MNT/etc/pacman.conf"
 
-    # blackarch: set up the way its own strap.sh does it (keyring first, then the repo with the default SigLevel)
-    if setup_blackarch; then
-        printf '\n[blackarch]\nInclude = /etc/pacman.d/blackarch-mirrorlist\n' >>"$MNT/etc/pacman.conf"
+    # blackarch: keyring first, then the repo with the default SigLevel (the way its strap.sh does it)
+    local bam
+    bam=$(ach pacman -Qlq blackarch-mirrorlist 2>/dev/null | grep -m1 '^/etc/pacman\.d/..*') || bam=/etc/pacman.d/blackarch-mirrorlist
+    if [[ -f $MNT$bam && -f $MNT/usr/share/pacman/keyrings/blackarch.gpg ]] \
+       || { ((NET)) && setup_blackarch; }; then
+        printf '\n[blackarch]\nInclude = %s\nServer = https://blackarch.org/blackarch/$repo/os/$arch\n' "$bam" >>"$MNT/etc/pacman.conf"
     else
         warn "blackarch setup failed - the repo was NOT added (see https://blackarch.org/strap.sh to add it later)"
     fi
+
+    tpac "${BA_REPO_PKGS[@]}" || warn "not installed: ${BA_REPO_PKGS[*]}"
 }
 
-# Everything that comes from the ISO's offline repo is installed BEFORE this (older, but consistent with each
-# other). Only then is the whole system brought up to date, so a later `pacman -S <net package>` can never mix
-# fresh libraries with old ones (a partial upgrade: Qt/KF6 for dolphin, mesa, ...).
+# Optional, near the END (with network only): the ISO's packages are older than the mirrors; installing all of them
+# first and upgrading once afterwards never mixes old and new libraries (no partial upgrade).
+UPGRADED=0
 phase_upgrade() {
-    msg "Upgrading the system (the offline repo is older than the mirrors)"
-    ach pacman -Syu --noconfirm || warn "pacman -Syu failed - run it after the first boot"
-    if grep -q '^\[chaotic-aur\]' "$MNT/etc/pacman.conf"; then
-        ach pacman -S --noconfirm --needed paru || warn "paru not installed"
+    if ((!NET)); then info "offline: keeping the ISO's packages (update later: blitz update)"; return 0; fi
+    if ((!UPGRADE)); then info "update disabled in the menu (later: blitz update)"; return 0; fi
+    tpac_done
+    ach pacman -Syu --noconfirm && UPGRADED=1 || warn "pacman -Syu failed - run 'blitz update' after the first boot"
+}
+
+# Additional packages, part 1 (before the update): everything that is on the ISO. The rest goes to phase_online.
+ONLINE_PKGS=()
+phase_extra() {
+    local -a iso=() x
+    mapfile -t x < <(extra_pkgs | sort -u)
+    local p
+    for p in "${x[@]}"; do
+        [[ -n $p ]] || continue
+        if [[ $SKIP_PKGS == *" $p "* ]]; then info "skipped (not on the ISO, offline): $p"
+        elif iso_pkg "$p"; then iso+=("$p")
+        else ONLINE_PKGS+=("$p"); fi
+    done
+    ((${#iso[@]})) || { info "nothing from the ISO"; return 0; }
+    info "${#iso[@]} packages from the ISO"
+    tpac_each "${iso[@]}" || true
+}
+
+# Part 2 (after the update): kernels and packages that are not on the ISO, from the network
+phase_online() {
+    ((${#ONLINE_PKGS[@]})) || { info "everything came from the ISO"; return 0; }
+    if ((!NET)); then warn "not installed (not on the ISO, no network): ${ONLINE_PKGS[*]}"; return 0; fi
+    info "from the network: ${ONLINE_PKGS[*]}"
+    local p ok=1
+    if ((UPGRADED)); then ach pacman -Sy --noconfirm --needed "${ONLINE_PKGS[@]}" || ok=0
+    else tpac "${ONLINE_PKGS[@]}" || ok=0; fi
+    if ((!ok)); then
+        warn "installing them together failed - trying one by one"
+        for p in "${ONLINE_PKGS[@]}"; do
+            if ((UPGRADED)); then ach pacman -S --noconfirm --needed "$p" >/dev/null || warn "could not install: $p"
+            else tpac "$p" >/dev/null || warn "could not install: $p"; fi
+        done
     fi
+    # phase_boot runs mkinitcpio -P for every kernel; without any kernel the system could not boot
+    compgen -G "$MNT/boot/vmlinuz-*" >/dev/null || die "no kernel was installed (the network ones failed) - see the log"
+    return 0
 }
 
 gui_dark_theme() { # EXPERIMENTAL GUI only: dark theme for GTK, Qt6 and KDE apps
@@ -708,9 +959,11 @@ phase_gui() { # EXPERIMENTAL: only runs when GUI=1; with GUI=0 the install is un
     msg "Installing graphical stack (EXPERIMENTAL)"
     local u=$USER_NAME
 
-    # sddm + hyprland + deps: from the offline repo on the ISO (basestrap -C = local repo first)
-    if ! basestrap -C "$PACCONF" "$MNT" "${BA_GUI_PKGS[@]}"; then
-        warn "graphical packages failed to install - skipping the graphical setup"
+    # sddm, hyprland, kitty, dolphin, brave + deps: from the ISO's repo (+ network for what it lacks)
+    tpac_each "${BA_GUI_PKGS[@]}"
+    if ! ach pacman -Qq hyprland sddm >/dev/null 2>&1; then
+        warn "hyprland/sddm could not be installed - skipping the graphical setup"
+        GUI=0
         return 0
     fi
 
@@ -741,39 +994,7 @@ phase_gui() { # EXPERIMENTAL: only runs when GUI=1; with GUI=0 the install is un
     ach chown -R "$u:$u" "/home/$u"
 }
 
-phase_gui_net() { # EXPERIMENTAL: after the full upgrade
-    ((GUI)) || return 0
-    # kitty, dolphin: network; brave: chaotic-aur
-    ach pacman -S --noconfirm --needed "${BA_GUI_NET_PKGS[@]}" || warn "could not install: ${BA_GUI_NET_PKGS[*]}"
-    if grep -q '^\[chaotic-aur\]' "$MNT/etc/pacman.conf"; then
-        ach pacman -S --noconfirm --needed "${BA_GUI_CHAOTIC_PKGS[@]}" || warn "could not install brave (chaotic-aur)"
-    else
-        warn "chaotic-aur is not configured - brave was not installed (run: sudo pacman -S brave-bin later)"
-    fi
-}
-
 # ---- illogical-impulse (end-4/dots-hyprland) + end4-pC ------------------------------------------------
-# Prebuilt AUR packages cached from chaotic-aur at ISO build time: installed from the ISO through a temporary
-# local repo inside the target (the chaotic key was trusted by phase_repos).
-ii_cached_aur_packages() {
-    ((${#BA_II_CHAOTIC_PKGS[@]})) && [[ -d $REPO_DIR ]] || return 0
-    if ! grep -q '^\[chaotic-aur\]' "$MNT/etc/pacman.conf"; then
-        warn "chaotic-aur is not configured - the AUR dependencies will be built by yay instead"
-        return 0
-    fi
-    local conf=$MNT/etc/pacman.conf p
-    cp "$conf" "$conf.blitzart-bak"
-    mkdir -p "$MNT/opt/blitzart/repo"
-    mount --bind "$REPO_DIR" "$MNT/opt/blitzart/repo" || { warn "cannot expose the offline repo"; rm -f "$conf.blitzart-bak"; return 0; }
-    sed -i '0,/^\[system\]/s||[blitzart-local]\nSigLevel = Required DatabaseOptional\nServer = file:///opt/blitzart/repo\n\n[system]|' "$conf"
-    ach pacman -Sy --noconfirm >/dev/null 2>&1 || warn "pacman -Sy failed"
-    for p in "${BA_II_CHAOTIC_PKGS[@]}"; do
-        ach pacman -S --noconfirm --needed "$p" || warn "not installed from the ISO cache: $p"
-    done
-    mv "$conf.blitzart-bak" "$conf"
-    umount "$MNT/opt/blitzart/repo" 2>/dev/null; rmdir "$MNT/opt/blitzart/repo" "$MNT/opt/blitzart" 2>/dev/null
-    rm -f "$MNT/var/lib/pacman/sync/blitzart-local.db"
-}
 
 # What ii's sdata/subcmd-install/2.setups.sh does on dinit. Its own version needs a RUNNING dinit
 # (dinitctl enable ...), which a chroot does not have, so the same effects are written directly.
@@ -781,7 +1002,8 @@ ii_dinit_setups() {
     local u=$1 s
     ach getent group i2c >/dev/null 2>&1 || ach groupadd i2c
     ach usermod -aG video,i2c,input "$u"
-    grep -qx i2c-dev "$MNT/etc/modules" 2>/dev/null || echo i2c-dev >>"$MNT/etc/modules"
+    # Artix (dinit) loads /etc/modules-load.d/*.conf at boot (ii writes /etc/modules-load.d/i2c-dev.conf on systemd too)
+    install -Dm644 /dev/stdin "$MNT/etc/modules-load.d/i2c-dev.conf" <<<'i2c-dev'
     mkdir -p "$MNT/var/log/dinit" "$MNT/etc/dinit.d"
     cat >"$MNT/etc/dinit.d/ydotool" <<'EOF'
 type = process
@@ -793,17 +1015,44 @@ EOF
     for s in bluetoothd ydotool; do enable_svc "$s"; done
 }
 
-phase_ii_offline() { # EXPERIMENTAL: what comes from the ISO's offline repo (runs BEFORE the full upgrade)
+phase_ii_deps() { # EXPERIMENTAL: ii's packages - built for this ISO by build-iso (quickshell, microtex, AUR deps)
     ((GUI)) || return 0
     [[ -f $SHARE/dots-hyprland.tar.xz ]] || return 0
-    msg "Installing illogical-impulse dependencies (from the ISO)"
-    # 1) official dependencies from the offline repo (verified with the live keyring)
-    if ((${#BA_II_PKGS[@]})); then
-        basestrap -C "$PACCONF" "$MNT" "${BA_II_PKGS[@]}" \
-            || warn "some illogical-impulse dependencies failed to install (ii will retry them)"
+    ((${#BA_II_PKGS[@]})) || return 0
+    msg "Installing illogical-impulse's packages ($( ((BA_II_BUILT)) && echo 'prebuilt, from the ISO' || echo 'dependencies only'))"
+    tpac_each "${BA_II_PKGS[@]}" || warn "some illogical-impulse packages are missing - ii may not work completely"
+}
+
+# ~/.local/state/quickshell/.venv: offline from the Python 3.12 + wheels build-iso made from the SAME requirements.txt,
+# otherwise (older ISO / changed requirements) the way ii does it - uv downloads Python and the wheels.
+ii_venv() {
+    local u=$1 info=$SHARE/prebuilt/python.info req=/home/$1/.cache/dots-hyprland/sdata/uv/requirements.txt
+    local PY_DIR="" PY_REQ_SHA256=""
+    # shellcheck source=/dev/null
+    [[ -f $info ]] && . "$info"
+    if [[ $PY_DIR =~ ^cpython-3\.12\.[0-9]+-linux-x86_64-gnu$ && -f $SHARE/prebuilt/python.tar.zst ]] \
+       && [[ $(sha256sum "$MNT$req" 2>/dev/null | cut -d' ' -f1) == "$PY_REQ_SHA256" ]]; then
+        info "python venv: offline (Python $PY_DIR + $(find "$SHARE/prebuilt/wheels" -name '*.whl' | wc -l) prebuilt wheels)"
+        mkdir -p "$MNT/opt/blitzart/python"
+        tar -xf "$SHARE/prebuilt/python.tar.zst" -C "$MNT/opt/blitzart/python" || { warn "cannot unpack Python"; return 0; }
+        rm -rf "$MNT/var/tmp/blitzart-wheels"; cp -r "$SHARE/prebuilt/wheels" "$MNT/var/tmp/blitzart-wheels"; chmod -R a+rX "$MNT/var/tmp/blitzart-wheels"
+        ach runuser -l "$u" -c "
+            V=\$HOME/.local/state/quickshell/.venv; mkdir -p \"\$V\"
+            uv venv -q --prompt .venv \"\$V\" -p /opt/blitzart/python/$PY_DIR/bin/python3.12 &&
+            uv pip install -q --python \"\$V/bin/python\" --offline --no-index --find-links /var/tmp/blitzart-wheels -r $req
+        " || warn "the python venv could not be created (later: cd ~/.cache/dots-hyprland && ./setup install-setups)"
+        rm -rf "$MNT/var/tmp/blitzart-wheels"
+        return 0
     fi
-    # 2) prebuilt AUR dependencies cached in the ISO
-    ii_cached_aur_packages
+    ((NET)) || { warn "python venv for the shell: needs the network (later: cd ~/.cache/dots-hyprland && ./setup install-setups)"; return 0; }
+    info "python venv: online (uv downloads Python 3.12 and the wheels)"
+    ach runuser -l "$u" -c '
+        export UV_NO_MODIFY_PATH=1
+        V=$HOME/.local/state/quickshell/.venv
+        mkdir -p "$V"
+        uv venv --prompt .venv "$V" -p 3.12 || true
+        . "$V/bin/activate" && uv pip install -r "$HOME/.cache/dots-hyprland/sdata/uv/requirements.txt"
+    ' || warn "the python venv for the shell could not be created (run ii's ./setup install-setups later)"
 }
 
 readonly II_SUDOERS=zzz-blitzart-install   # sorts last: in sudoers the LAST matching rule wins
@@ -837,17 +1086,61 @@ ii_failure_summary() {
     warn "full log: /var/log/blitzart-ii.log; to finish later: cd ~/.cache/dots-hyprland && ./setup install"
 }
 
-# Hyprland plugins used by the user's hypr/ config (list: hyprpm-plugins.list), installed with hyprpm.
-# hyprpm is made for a RUNNING Hyprland: in a chroot `add`/`enable`/`update` refuse ("Are you running hyprland?",
-# "Headers outdated"), and it also refuses to run as root. blitzart-hyprpm-setup runs the real hyprpm as the new user
-# against a stand-in socket (see the header of that script); the plugins load when Hyprland starts (the config calls
-# `hyprpm reload -n`). A failure here never fails the installation: re-run `blitzart-hyprpm-setup` after the first boot.
-phase_hyprpm() { # EXPERIMENTAL, graphical option only (after phase_ii, network)
+# Hyprland plugins used by the user's hypr/ config (list: hyprpm-plugins.list), managed by hyprpm.
+# build-iso already built them (headers + plugins) for the Hyprland version in the ISO: hyprpm_restore moves that state
+# to the new user. Only when Hyprland differs (the final update upgraded it) are they rebuilt here, which needs the
+# network. hyprpm is made for a RUNNING Hyprland and refuses root: blitzart-hyprpm-setup runs the real hyprpm as the new
+# user against a stand-in socket (see its header); the plugins load when Hyprland starts (`hyprpm reload -n`).
+# A failure here never fails the installation: re-run `blitzart-hyprpm-setup` after the first boot.
+
+# prebuilt hyprpm state -> the new user ($1). Paths inside it name the build user: rewritten.
+hyprpm_restore() {
+    local u=$1 info=$SHARE/prebuilt/hyprpm.info parent dst tmp uid gid
+    local HYPRPM_LAYOUT="" HYPRPM_STATE="" HYPRPM_HYPRLAND="" HYPRPM_UID=""
+    [[ -f $info && -f $SHARE/prebuilt/hyprpm.tar.zst ]] || return 1
+    # shellcheck source=/dev/null
+    . "$info"
+    [[ $HYPRPM_UID =~ ^[0-9]+$ && $HYPRPM_STATE =~ ^/[A-Za-z0-9/._-]+$ ]] || { warn "invalid hyprpm.info"; return 1; }
+    case $HYPRPM_LAYOUT in
+        var-cache) parent=/var/cache/hyprpm;      dst=$parent/$u ;;
+        xdg-data)  parent=/home/$u/.local/share; dst=$parent/hyprpm ;;
+        *) warn "unknown hyprpm layout '$HYPRPM_LAYOUT'"; return 1 ;;
+    esac
+    mkdir -p "$MNT$parent"; rm -rf "${MNT:?}$dst"
+    tmp=$(mktemp -d "$MNT$parent/.blitzart.XXXXXX") || return 1
+    tar --numeric-owner -xf "$SHARE/prebuilt/hyprpm.tar.zst" -C "$tmp" || { rm -rf "$tmp"; warn "cannot unpack the prebuilt plugins"; return 1; }
+    mv "$tmp/$(basename "$HYPRPM_STATE")" "$MNT$dst" && rmdir "$tmp"
+    grep -rlIZ -e "$HYPRPM_STATE" -e /home/builder "$MNT$dst" 2>/dev/null \
+        | xargs -0 -r sed -i -e "s|$HYPRPM_STATE|$dst|g" -e "s|/home/builder/|/home/$u/|g"
+    uid=$(ach id -u "$u"); gid=$(ach id -g "$u")
+    find "$MNT$dst" -uid "$HYPRPM_UID" -exec chown -h "$uid:$gid" {} +
+    [[ $HYPRPM_LAYOUT == xdg-data ]] && ach chown "$u:$u" "/home/$u/.local" "/home/$u/.local/share"
+    HYPRPM_BUILT_FOR=$HYPRPM_HYPRLAND
+    return 0
+}
+
+phase_hyprpm() { # EXPERIMENTAL, graphical option only (after the final update)
     ((GUI)) || return 0
-    local u=$USER_NAME rc
+    local u=$USER_NAME rc mode="" now
     install -Dm755 "$SHARE/blitzart-hyprpm-setup" "$MNT/usr/local/bin/blitzart-hyprpm-setup"
     install -Dm644 "$SHARE/hyprpm-plugins.list" "$MNT/usr/local/share/blitzart/hyprpm-plugins.list"
-    msg "Installing Hyprland plugins with hyprpm (hyprflow, dynamic-cursors, hy3, hyprfocus, HyprWindowShade) - this compiles, it takes a while"
+    HYPRPM_BUILT_FOR=""
+    now=$(ach pacman -Q hyprland 2>/dev/null | awk '{ print $2 }')
+    if hyprpm_restore "$u"; then
+        if [[ $now == "$HYPRPM_BUILT_FOR" ]]; then
+            ach install -d -o "$u" -g "$u" "/home/$u/.local/state/blitzart"
+            ach runuser -u "$u" -- touch "/home/$u/.local/state/blitzart/hyprpm.ok"
+            ok "Hyprland plugins: prebuilt for Hyprland $now (hyprflow, dynamic-cursors, hy3, hyprfocus, HyprWindowShade)"
+            return 0
+        fi
+        mode=--update
+        info "Hyprland was updated ($HYPRPM_BUILT_FOR -> $now): rebuilding the plugins"
+    fi
+    if ((!NET)); then
+        warn "Hyprland plugins: not prebuilt for this Hyprland and no network. After the first boot, online, as $u: blitzart-hyprpm-setup"
+        return 0
+    fi
+    msg "Building Hyprland plugins with hyprpm - this compiles, it takes a while"
     trap ii_cleanup EXIT
     trap 'ii_cleanup; exit 130' INT TERM
     if ! install_sudo_grant "$u"; then
@@ -856,7 +1149,7 @@ phase_hyprpm() { # EXPERIMENTAL, graphical option only (after phase_ii, network)
         return 0
     fi
     mkdir -p "$MNT/var/log"; : >"$MNT/var/log/blitzart-hyprpm.log"
-    artix-chroot "$MNT" runuser -l "$u" -c 'blitzart-hyprpm-setup' 2>&1 </dev/null | tee -a "$MNT/var/log/blitzart-hyprpm.log"
+    artix-chroot "$MNT" runuser -l "$u" -c "blitzart-hyprpm-setup $mode" 2>&1 </dev/null | tee -a "$MNT/var/log/blitzart-hyprpm.log"
     rc=${PIPESTATUS[0]}
     ii_cleanup; trap - EXIT INT TERM
     if ((rc != 0)); then
@@ -881,7 +1174,7 @@ phase_ii() { # EXPERIMENTAL, graphical option only (runs AFTER the full upgrade)
         || { warn "cannot unpack dots-hyprland"; return 0; }
     ach chown -R "$u:$u" "/home/$u/.cache"
 
-    # 4) run the official installer: dependencies (yay + PKGBUILDs: quickshell, microtex, AUR leftovers) + config files.
+    # 4) run the official installer: config files (+ with an ISO without prebuilt packages: dependencies via yay).
     #    It is INTERACTIVE on purpose: stdin stays the terminal, so when a command fails ii's own prompt
     #    (R = repeat, i = ignore, e = exit) waits for YOU. Auto-answering does not work: several of its prompts are
     #    `while true` loops that only accept specific answers and would repeat forever.
@@ -894,9 +1187,18 @@ phase_ii() { # EXPERIMENTAL, graphical option only (runs AFTER the full upgrade)
         return 0
     fi
     mkdir -p "$MNT/var/log"; : >"$MNT/var/log/blitzart-ii.log"
+    # packages built for this ISO -> ii only installs its config files (--skip-alldeps: no yay, no AUR, no network)
+    local ii_flags="--force --skip-sysupdate --skip-plasmaintg --skip-fish --skip-allsetups"
+    if ((BA_II_BUILT)); then
+        ii_flags+=" --skip-alldeps"
+    elif ((!NET)); then
+        ii_cleanup; trap - EXIT INT TERM
+        warn "this ISO has no prebuilt illogical-impulse packages and there is no network - skipped (later: cd ~/.cache/dots-hyprland && ./setup install)"
+        return 0
+    fi
     msg "Running the illogical-impulse installer (log: /var/log/blitzart-ii.log on the new system)"
     artix-chroot "$MNT" runuser -l "$u" -c \
-        'cd ~/.cache/dots-hyprland && ./setup install --force --skip-sysupdate --skip-plasmaintg --skip-fish --skip-allsetups' \
+        "cd ~/.cache/dots-hyprland && ./setup install $ii_flags" \
         2>&1 | tee -a "$MNT/var/log/blitzart-ii.log"
     rc=${PIPESTATUS[0]}
     ii_cleanup; trap - EXIT INT TERM
@@ -907,15 +1209,9 @@ phase_ii() { # EXPERIMENTAL, graphical option only (runs AFTER the full upgrade)
     mkdir -p "$h/.config/quickshell/end4-pC"
     tar -xJf "$SHARE/end4-pC.tar.xz" -C "$h/.config/quickshell/end4-pC" || warn "cannot unpack end4-pC"
 
-    # 6) dinit equivalents of ii's setups + the python venv (network: uv fetches python 3.12 and the wheels)
+    # 6) dinit equivalents of ii's setups + the python venv
     ii_dinit_setups "$u"
-    artix-chroot "$MNT" runuser -l "$u" -c '
-        export UV_NO_MODIFY_PATH=1
-        V=$HOME/.local/state/quickshell/.venv
-        mkdir -p "$V"
-        uv venv --prompt .venv "$V" -p 3.12 || true
-        . "$V/bin/activate" && uv pip install -r "$HOME/.cache/dots-hyprland/sdata/uv/requirements.txt"
-    ' || warn "the python venv for the shell could not be created (run ii's ./setup install-setups later)"
+    ii_venv "$u"
 
     # 7) priority: the user's dots (kitty, fastfetch, eza, starship, .zshrc, hypr) are applied LAST, over ii's
     blitzart_apply_dots "$h"
@@ -947,6 +1243,8 @@ phase_boot() {
     grep -q '^GRUB_DISABLE_OS_PROBER=' "$g" || echo 'GRUB_DISABLE_OS_PROBER=false' >>"$g"
 
     ach mkinitcpio -P >/dev/null 2>&1 || warn "mkinitcpio -P reported problems"
+    # let the user tidy up the firmware boot entries BEFORE grub-install registers the new one
+    efi_cleanup
     ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=BlitzArt --recheck \
         || { warn "NVRAM entry failed, installing to the removable path"; \
              ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck || die "grub-install failed"; }
@@ -959,32 +1257,38 @@ phase_boot() {
 }
 
 do_install() {
-    phase_disk
-    phase_base
-    phase_configure
-    phase_repos
-    phase_gui          # offline repo
-    phase_ii_offline   # offline repo
-    phase_upgrade      # full upgrade, only now
-    phase_gui_net
-    phase_ii
-    phase_hyprpm
-    phase_boot
+    # "function|title" - the graphical phases only when chosen
+    local -a plan=("phase_disk|Disk" "phase_base|Base system" "phase_configure|Configuring the system"
+                   "phase_repos|Repositories (chaotic-aur, blackarch)")
+    ((GUI)) && plan+=("phase_gui|Graphical stack" "phase_ii_deps|illogical-impulse packages")
+    plan+=("phase_extra|Additional packages (from the ISO)" "phase_upgrade|Update to the newest packages"
+           "phase_online|Packages from the network")
+    ((GUI)) && plan+=("phase_ii|illogical-impulse" "phase_hyprpm|Hyprland plugins")
+    plan+=("phase_boot|Bootloader and snapshots")
+    local i=0 fn title t0=$SECONDS
+    for entry in "${plan[@]}"; do
+        fn=${entry%%|*}; title=${entry#*|}
+        i=$((i + 1))
+        ba_step "$i" "${#plan[@]}" "$title"
+        [[ $fn == phase_boot ]] && tpac_done   # the ISO's repo is not needed (nor wanted) in the new system any more
+        "$fn"
+    done
     sync
-    msg "Installation finished"
+    cp "$LOG" "$MNT/var/log/blitzinstall.log" 2>/dev/null || true
+    echo
+    ok "Installation finished in $(( (SECONDS - t0) / 60 )) min - $(ba_warn_count) warning(s)"
 }
 
 # ---------------------------------------------------------------- UEFI boot entries
 # `efibootmgr -v` on stdin -> one TAB-separated line per entry: num, label, path, tag
-#   tag: new       the entry grub-install just created (first in BootOrder, label BlitzArt) - never offered
-#        stale     points to a GPT partition that exists on no disk of this machine (e.g. a wiped old install)
-#        duplicate another entry labelled BlitzArt (an older install) - not the new one
+#   tag: stale     points to a GPT partition that exists on no disk of this machine (e.g. a wiped old install)
+#        duplicate labelled BlitzArt (an older install; grub-install would replace it anyway)
 #        other     everything else (Windows, other distros, UEFI shell, PXE, USB ...)
 # $1 = the PARTUUIDs present on this machine, lower case, one per line
+# Runs BEFORE grub-install, so the entry of this installation does not exist yet and nothing has to be hidden.
 efi_entries() {
     awk -F'\t' -v present="$1" '
         BEGIN { n = split(present, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") have[tolower(a[i])] = 1 }
-        /^BootOrder:/ { sub(/^BootOrder: */, ""); split($0, o, ","); first = o[1]; next }
         /^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/ {
             num = substr($1, 5, 4); rest = substr($1, 9); sub(/^\*? */, "", rest)
             label = rest; path = ($2 == "" ? "" : $2)
@@ -998,8 +1302,7 @@ efi_entries() {
             for (i = 1; i <= cnt; i++) {
                 tag = "other"
                 if (uuids[i] != "" && !(uuids[i] in have)) tag = "stale"
-                if (labels[i] == "BlitzArt") tag = (nums[i] == first && !newseen) ? "new" : "duplicate"
-                if (tag == "new") newseen = 1
+                if (labels[i] == "BlitzArt") tag = "duplicate"
                 short = paths[i]
                 if (match(short, /File\([^)]*\)/)) short = substr(short, RSTART + 5, RLENGTH - 6)
                 printf "%s\t%s\t%s\t%s\n", nums[i], labels[i], short, tag
@@ -1007,21 +1310,22 @@ efi_entries() {
         }'
 }
 
-# Show the firmware boot entries and let the user remove some (several / one / none). Suggested for removal
-# (pre-ticked): entries of a wiped disk and older BlitzArt entries. Nothing else is ticked, nothing is removed
-# without a confirmation, and the entry that was just created is not offered at all.
+# Show the firmware boot entries and let the user remove some (several / one / none). Called from phase_boot right before
+# grub-install creates the new entry. Pre-ticked: entries of a wiped disk and older BlitzArt entries; nothing else is ticked
+# and nothing is removed without a confirmation. do_install runs through `tee`, so the dialogs are bound to /dev/tty
+# explicitly (curses -> tty, the selection comes back through fd 3).
 efi_cleanup() {
     have efibootmgr || return 0
     [[ -d /sys/firmware/efi/efivars ]] || return 0
+    ( : </dev/tty ) 2>/dev/null || return 0
     local raw present entries num label path tag
     raw=$(efibootmgr -v 2>/dev/null) || { warn "efibootmgr could not read the boot entries - skipping"; return 0; }
     present=$(lsblk -rno PARTUUID 2>/dev/null)
     entries=$(efi_entries "$present" <<<"$raw")
-    local -a items=() nums=()
+    local -a items=()
     local suggested=0 total=0 state note
     while IFS=$'\t' read -r num label path tag; do
         [[ -n $num ]] || continue
-        [[ $tag == new ]] && continue
         total=$((total + 1))
         state=off; note=""
         case $tag in
@@ -1029,16 +1333,15 @@ efi_cleanup() {
             duplicate) state=on; note="[older BlitzArt install] "; suggested=$((suggested + 1)) ;;
         esac
         items+=("$num" "${label:0:34} ${note}${path:0:60}" "$state")
-        nums+=("$num")
     done <<<"$entries"
     ((total)) || return 0
 
     local sel
-    sel=$(DLG --stdout --separate-output --title "UEFI boot entries" --checklist \
-"The firmware lists $total other boot entr$( ((total == 1)) && echo y || echo ies ). $suggested suggested for removal (ticked).
+    sel=$(DLG --output-fd 3 --separate-output --title "UEFI boot entries" --checklist \
+"The firmware lists $total boot entr$( ((total == 1)) && echo y || echo ies ). $suggested suggested for removal (ticked).
 Tick the ones to DELETE (several, one, or none) - SPACE selects, ENTER confirms.
-The new BlitzArt entry is not listed. Windows and other systems are not ticked." \
-        22 100 12 "${items[@]}") || return 0
+The new BlitzArt entry is created right after this step. Windows and other systems are not ticked." \
+        22 100 12 "${items[@]}" 3>&1 >/dev/tty 2>/dev/tty </dev/tty) || return 0
     [[ -n $sel ]] || return 0
 
     local list="" n
@@ -1047,11 +1350,12 @@ The new BlitzArt entry is not listed. Windows and other systems are not ticked."
         list+="  Boot$n  $(awk -F'\t' -v b="Boot$n" 'index($1, b) == 1 { sub(/^Boot[0-9A-Fa-f]{4}\*? ?/, "", $1); print $1; exit }' <<<"$raw")"$'\n'
     done
     [[ -n $list ]] || return 0
-    yesno "Delete these boot entries from the firmware?\n\n$list\nThis cannot be undone." "Confirm" || return 0
+    yesno "Delete these boot entries from the firmware?\n\n$list\nThis cannot be undone." "Confirm" >/dev/tty 2>/dev/tty </dev/tty || return 0
     for n in $sel; do
         [[ $n =~ ^[0-9A-Fa-f]{4}$ ]] || continue
         efibootmgr -b "$n" -B >/dev/null 2>&1 && info "deleted Boot$n" || warn "could not delete Boot$n"
     done
+    return 0
 }
 
 # ---------------------------------------------------------------- main
@@ -1061,11 +1365,16 @@ case "${1:-}" in
 esac
 
 preflight
+: >"$BA_WARN_LOG"
+net_check
+mapfile -t EXTRA_SEL < <(detect_gpu_drivers)   # graphics drivers for the GPUs found: pre-ticked in "Additional packages"
+welcome
 # live ISO only: show who the live users are and the password
 [[ -f /etc/blitzart-live ]] && DLG --title "Live session" --msgbox "$(</etc/blitzart-live)" 14 66
-ensure_net
+net_menu
 main_menu
 clear
+ba_banner
 mkdir -p "$(dirname "$LOG")"
 set -o pipefail
 PACCONF=$(mktemp /tmp/blitzart-pacman.XXXXXX.conf)   # shared by the phases that run basestrap
@@ -1074,13 +1383,22 @@ rc=${PIPESTATUS[0]}
 rm -f "$PACCONF"
 if ((rc != 0)); then
     rm -f "$MNT/etc/sudoers.d/$II_SUDOERS"
+    tpac_done
     echo; warn "Installation FAILED (log: $LOG). The target is still mounted at $MNT."
     exit "$rc"
 fi
 rm -f "$MNT/etc/sudoers.d/$II_SUDOERS"
-efi_cleanup
 umount -R "$MNT" 2>/dev/null || true
-if yesno "BlitzArt is installed.\nReboot now? (remove the installation medium)" "Done"; then
-    clear; reboot
-fi
+nw=$(ba_warn_count)
+done_btn=()
+((nw)) && done_btn=(--extra-button --extra-label "Warnings ($nw)")
+while :; do
+    DLG --colors --title "Done" --yes-label "Reboot" --no-label "Exit" "${done_btn[@]}" \
+        --yesno "\Zb\Z2BlitzArt is installed.\Zn\n\n$( ((nw)) && echo "$nw warning(s) - see them with the middle button." || echo "No warnings.")\nLog: $LOG (also /var/log/blitzinstall.log on the new system)\n\nRemove the installation medium before rebooting." 13 72
+    case $? in
+        0) clear; reboot; exit 0 ;;
+        3) DLG --title "Warnings" --textbox "$BA_WARN_LOG" 22 100 ;;
+        *) break ;;
+    esac
+done
 clear
