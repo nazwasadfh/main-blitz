@@ -12,13 +12,15 @@ BA_TOOLS_PKGS=(
     ttf-victor-mono-nerd ttf-nerd-fonts-symbols
     # used by aliases in the dots .zshrc
     expac hwinfo python-pygments pkgfile
+    # menus of `revolt rollback` / `revolt snapshot`
+    dialog
 )
 
 BA_BASE_PKGS=(
     base base-devel dinit elogind-dinit dbus-dinit dinit-user-spawn
     linux-firmware intel-ucode amd-ucode
     mkinitcpio artix-keyring artix-archlinux-support archlinux-keyring
-    btrfs-progs dosfstools efibootmgr os-prober grub snapper grub-btrfs inotify-tools
+    btrfs-progs dosfstools efibootmgr os-prober grub snapper grub-btrfs inotify-tools cryptsetup
     networkmanager networkmanager-dinit acpid-dinit cronie-dinit
     sudo nano neovim curl wget rsync man-db man-pages
     pacman-contrib reflector
@@ -26,6 +28,9 @@ BA_BASE_PKGS=(
     pipewire pipewire-pulse wireplumber
     pipewire-dinit pipewire-pulse-dinit wireplumber-dinit
 )
+
+# firewall (installer option "Firewall", on by default): nftables with Revolt's ruleset, started by dinit
+BA_FIREWALL_PKGS=(nftables nftables-dinit)
 
 # every kernel offered by the installer (+ headers for DKMS) - all cached in the ISO
 # ("name|description" for the installer's checklist)
@@ -114,7 +119,7 @@ ba_kernel_pkgs() { local k; for k in "${BA_KERNELS[@]}"; do printf '%s\n' "$k" "
 # the essential part of the offline repo (build-iso fails if one of these does not exist)
 ba_core_offline_pkgs() {
     printf '%s\n' "${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}" "${BA_GUI_PKGS[@]}" "${BA_II_PKGS[@]}" \
-        "${BA_REPO_KEYRING_PKGS[@]}" "${BA_REPO_PKGS[@]}"
+        "${BA_REPO_KEYRING_PKGS[@]}" "${BA_REPO_PKGS[@]}" "${BA_FIREWALL_PKGS[@]}"
     ba_kernel_pkgs
 }
 # the optional part: catalogue packages (a renamed/removed one is only a warning)

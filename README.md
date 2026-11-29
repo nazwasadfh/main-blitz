@@ -193,6 +193,37 @@ blackarch keyrings/mirrorlists from the ISO, paru) -> graphical stack -> ii pack
 - **Offline** and something is not on the ISO: the installer asks - configure the network (nmtui) and install it, skip it
   (at least one selected kernel must be on the ISO), or go back.
 
+## Encryption, swap, firewall (installer options)
+
+- **Encryption** (`Encryption`, default off): the root partition becomes LUKS2, btrfs with the same subvolumes inside;
+  snapshots and booting them from GRUB work as before. GRUB asks for the passphrase (US keyboard layout at that prompt),
+  then the initramfs opens the partition with a key file stored inside the encrypted root (`/crypto_keyfile.bin`, mode
+  000, initramfs images 600) - one passphrase per boot. PBKDF2 / SHA-512 with a fixed 400k iterations and 512-byte
+  sectors, because GRUB cannot read Argon2 and is much slower at PBKDF2 than cryptsetup. The ESP stays unencrypted.
+- **Swap** (`Swap`, default **zram**): compressed swap in RAM (`revolt-zram` dinit service, 50 % of RAM, max 16 GiB, zstd,
+  `vm.swappiness=180`; settings in `/etc/revolt-os/zram.conf`). Or a **swapfile** in its own `@swap` subvolume (not in
+  snapshots, inside the encryption if chosen), or none.
+- **Firewall** (`Firewall`, default **on**): nftables (`/etc/nftables.conf`): incoming blocked except replies, loopback,
+  ICMP, DHCPv6 and mDNS; outgoing allowed. The output chain also names what is expected to go out - browsers (HTTP/HTTPS,
+  QUIC/HTTP3), git (HTTPS, SSH, git://), DNS / DNS over TLS, NTP, DHCP, and **cloudflared** (Cloudflare Tunnel: TCP and
+  UDP 7844 to the edge; the tunnel needs no incoming port, it reaches local services over loopback) - so all of it keeps
+  working even with an output policy of drop (tested in network namespaces). cloudflared itself is not installed.
+  `net.core.rmem_max/wmem_max = 7500000` (QUIC buffers, cloudflared otherwise warns). Examples for SSH server,
+  KDE Connect and LocalSend are in the file.
+
+The choices are recorded in `/etc/revolt-os/install.conf` for `revolt doctor`.
+
+## revolt doctor, revolt rollback
+
+- `revolt doctor` runs every `revolt health` check plus a Revolt section (snapper config and hooks, grub-btrfsd,
+  chaotic/blackarch/revolt keyrings trusted, zram/swapfile active, firewall loaded, LUKS key file and initramfs
+  permissions, old `@.broken-*` copies, per user: Hyprland plugins and the illogical-impulse venv) and prints the
+  command that fixes each problem. `revolt doctor --fix` applies the safe fixes (enable services, populate keyrings,
+  restore the snapshot hooks, permissions, GRUB/initramfs regeneration).
+- `revolt rollback` (= `revolt restore`): a menu of all snapshots (date, type, description, `[+home]`, `<- booted`
+  preselected); the chosen one becomes the running system after a reboot, the previous one is kept as `@.broken-<date>`.
+  Without `dialog` (or with `REVOLT_NO_DIALOG=1`) the numbered text list is used.
+
 ## Installer look
 
 `dialog` uses a Revolt theme (`/usr/share/revolt-os/dialogrc`: dark, magenta accent, cyan selection), a welcome screen

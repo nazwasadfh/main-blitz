@@ -39,6 +39,11 @@ EXTRA_SEL=()       # picked from the catalogue (packages.sh: BA_DRIVER_CHOICES /
 GUI=0      # "Install graphical stuff (EXPERIMENTAL)", default No
 NET=0      # internet reachable (checked at start, re-checked from the menu)
 UPGRADE=1  # with network: update to the newest packages at the end of the installation
+LUKS=0; LUKS_PW=""     # "Encryption": LUKS2 under the btrfs root (default off)
+SWAP_MODE=zram         # "Swap": zram (default) | file (swapfile in its own @swap subvolume) | none
+SWAP_GB=""             # swapfile size, GiB (default: RAM size, at most 16)
+FIREWALL=1             # "Firewall": nftables, incoming blocked (default on)
+ROOT_DEV=""            # the device btrfs is made on: the root partition, or /dev/mapper/cryptroot
 
 # ---------------------------------------------------------------- helpers
 [[ $EUID -eq 0 ]] || { have sudo && exec sudo -E "$0" "$@"; die "Run as root."; }
@@ -328,6 +333,32 @@ This is experimental. Choose No for the plain console system." 17 66; then
     fi
 }
 
+cfg_luks() {
+    if ! yesno "Encrypt the root partition with LUKS2?\n\n- btrfs, snapshots and booting snapshots from GRUB work as before (inside the encryption)\n- GRUB asks for the passphrase at boot (US keyboard layout there, takes a few seconds)\n- the system then unlocks itself with a key file inside the encrypted root: ONE passphrase per boot\n- the ESP (/boot/efi) stays unencrypted, it only holds GRUB itself\n\nForget the passphrase = lose the data." "Encryption"; then
+        LUKS=0; LUKS_PW=""; return
+    fi
+    local p
+    p=$(password "Encryption passphrase") || return
+    ((${#p} >= 8)) || { msgbox "Use at least 8 characters."; return; }
+    LUKS=1; LUKS_PW=$p
+}
+
+ram_gib() { awk '/^MemTotal:/ { g = int($2 / 1048576 + 0.5); print (g < 1 ? 1 : g) }' /proc/meminfo; }
+
+cfg_swap() {
+    local c g
+    c=$(DLG --stdout --title "Swap" --default-item "$SWAP_MODE" --menu "How should the system swap?" 13 72 3 \
+        zram "zram - compressed swap in RAM (default, fast, nothing on disk)" \
+        file "swapfile - on the disk, own @swap subvolume (not in snapshots)" \
+        none "no swap") || return
+    SWAP_MODE=$c
+    if [[ $c == file ]]; then
+        g=$(ram_gib); ((g > 16)) && g=16
+        g=$(input "Swapfile" "Size of the swapfile in GiB:" "${SWAP_GB:-$g}") || return
+        if [[ $g =~ ^[1-9][0-9]{0,3}$ ]]; then SWAP_GB=$g; else msgbox "Enter a whole number of GiB."; SWAP_MODE=zram; fi
+    fi
+}
+
 main_menu() {
     local choice disk_s gui_s net_s upd_s
     while :; do
@@ -337,8 +368,12 @@ main_menu() {
         ((GUI)) && gui_s=Yes || gui_s=No
         if ((NET)); then net_s=online; elif ((BA_OFFLINE_BASE)); then net_s="offline (install from the ISO)"; else net_s=offline; fi
         if ((!NET)); then upd_s="- (offline)"; elif ((UPGRADE)); then upd_s=Yes; else upd_s=No; fi
+        local luks_s swap_s fw_s
+        ((LUKS)) && luks_s="LUKS2" || luks_s=No
+        case $SWAP_MODE in zram) swap_s="zram (in RAM)" ;; file) swap_s="swapfile ${SWAP_GB:-?} GiB" ;; *) swap_s=none ;; esac
+        ((FIREWALL)) && fw_s="On (incoming blocked)" || fw_s=Off
         choice=$(DLG --stdout --title "Revolt" --cancel-label "Abort" --menu \
-            "Configure the installation, then choose >> Install." 21 76 13 \
+            "Configure the installation, then choose >> Install." 24 76 16 \
             1 "Hostname              [$HOSTNAME_V]" \
             2 "Disk configuration    [$disk_s]" \
             3 "Kernels               [${KERNELS[*]}]" \
@@ -348,6 +383,9 @@ main_menu() {
             7 "Locale / keymap       [$LOCALE_V / $KEYMAP_V]" \
             8 "Additional packages   [$(extra_summary)]" \
             9 "Install graphical stuff (EXPERIMENTAL)  [$gui_s]" \
+            e "Encryption            [$luks_s]" \
+            w "Swap                  [$swap_s]" \
+            f "Firewall              [$fw_s]" \
             n "Network               [$net_s]" \
             u "Update at the end     [$upd_s]" \
             i ">> Install" \
@@ -362,6 +400,9 @@ main_menu() {
             7) cfg_locale ;;
             8) cfg_extra ;;
             9) cfg_gui ;;
+            e) cfg_luks ;;
+            w) cfg_swap ;;
+            f) if yesno "Firewall (nftables): block incoming connections, allow outgoing.\nRecommended. Ports can be opened later in /etc/nftables.conf.\n\nEnable the firewall?" "Firewall"; then FIREWALL=1; else FIREWALL=0; fi ;;
             n) nmtui; net_check ;;
             u) if ((NET)); then UPGRADE=$((!UPGRADE)); else msgbox "Offline: the packages from the ISO are installed.\nUpdate later with: revolt update"; fi ;;
             i) validate && return 0 ;;
@@ -400,6 +441,9 @@ validate() {
     fi
     local summary="Disk:     $DISK ($PART_MODE)\nHostname: $HOSTNAME_V\nKernels:  ${KERNELS[*]}\nUser:     $USER_NAME\nTimezone: $TZ_V\nLocale:   $LOCALE_V / $KEYMAP_V"
     ((GUI)) && summary+="\nGraphical: Yes (EXPERIMENTAL: SDDM, Hyprland, illogical-impulse, end4-pC, kitty, dolphin, brave)"
+    summary+="\nEncrypt:  $( ((LUKS)) && echo 'LUKS2 (root partition)' || echo no)"
+    summary+="\nSwap:     $(case $SWAP_MODE in zram) echo zram ;; file) echo "swapfile ${SWAP_GB} GiB" ;; *) echo none ;; esac)"
+    summary+="\nFirewall: $( ((FIREWALL)) && echo 'on (incoming blocked)' || echo off)"
     local nx k p net_list=(); nx=$(extra_pkgs | sort -u | grep -c .) || true
     ((nx)) && summary+="\nExtra:    $nx packages ($(extra_summary))"
     for k in "${KERNELS[@]}"; do iso_all "$k" "$k-headers" || net_list+=("$k"); done
@@ -431,19 +475,39 @@ phase_disk() {
         FORMAT_ESP=1
     fi
     ((FORMAT_ESP)) && { info "mkfs.fat $ESP_PART"; mkfs.fat -F32 -n ESP "$ESP_PART" || die "mkfs.fat failed"; }
-    info "mkfs.btrfs $ROOT_PART"
-    mkfs.btrfs -f -L BLITZART "$ROOT_PART" || die "mkfs.btrfs failed"
+    ROOT_DEV=$ROOT_PART
+    if ((LUKS)); then
+        # LUKS2 with PBKDF2 (GRUB cannot open Argon2 keyslots), 512-byte sectors (what GRUB reads everywhere).
+        # Fixed 400k SHA-512 iterations (OWASP: >= 210k): GRUB's PBKDF2 is several times slower than cryptsetup's,
+        # a time-based count would make GRUB take tens of seconds to unlock.
+        info "cryptsetup luksFormat $ROOT_PART (LUKS2)"
+        [[ -e /dev/mapper/cryptroot ]] && cryptsetup close cryptroot 2>/dev/null
+        printf '%s' "$LUKS_PW" | cryptsetup -q luksFormat --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 400000 --hash sha512 \
+            --sector-size 512 --label REVOLT_LUKS "$ROOT_PART" -d - || die "cryptsetup luksFormat failed"
+        printf '%s' "$LUKS_PW" | cryptsetup open "$ROOT_PART" cryptroot -d - || die "cannot open the encrypted partition"
+        ROOT_DEV=/dev/mapper/cryptroot
+    fi
+    info "mkfs.btrfs $ROOT_DEV"
+    mkfs.btrfs -f -L REVOLT "$ROOT_DEV" || die "mkfs.btrfs failed"
 
     mkdir -p "$MNT"
-    mount "$ROOT_PART" "$MNT" || die "mount failed"
-    local sv
-    for sv in @ @snapshots @pkg; do btrfs subvolume create "$MNT/$sv" || die "subvolume $sv failed"; done
+    mount "$ROOT_DEV" "$MNT" || die "mount failed"
+    local sv svs=(@ @snapshots @pkg)
+    [[ $SWAP_MODE == file ]] && svs+=(@swap)
+    for sv in "${svs[@]}"; do btrfs subvolume create "$MNT/$sv" || die "subvolume $sv failed"; done
     umount "$MNT"
 
-    mount -o "$BTRFS_OPTS,subvol=@" "$ROOT_PART" "$MNT"
+    mount -o "$BTRFS_OPTS,subvol=@" "$ROOT_DEV" "$MNT"
     mkdir -p "$MNT/boot/efi" "$MNT/.snapshots" "$MNT/var/cache/pacman/pkg"
-    mount -o "$BTRFS_OPTS,subvol=@snapshots" "$ROOT_PART" "$MNT/.snapshots"
-    mount -o "$BTRFS_OPTS,subvol=@pkg"       "$ROOT_PART" "$MNT/var/cache/pacman/pkg"
+    mount -o "$BTRFS_OPTS,subvol=@snapshots" "$ROOT_DEV" "$MNT/.snapshots"
+    mount -o "$BTRFS_OPTS,subvol=@pkg"       "$ROOT_DEV" "$MNT/var/cache/pacman/pkg"
+    if [[ $SWAP_MODE == file ]]; then
+        mkdir -p "$MNT/swap"
+        mount -o "noatime,subvol=@swap" "$ROOT_DEV" "$MNT/swap"
+        info "swapfile ${SWAP_GB} GiB"
+        btrfs filesystem mkswapfile --size "${SWAP_GB}g" "$MNT/swap/swapfile" >/dev/null \
+            || { warn "creating the swapfile failed - zram is used instead"; SWAP_MODE=zram; }
+    fi
     mount "$ESP_PART" "$MNT/boot/efi" || die "cannot mount ESP"
     chmod 750 "$MNT/.snapshots"
 }
@@ -560,6 +624,9 @@ phase_base() {
     # root must NOT carry subvol=/subvolid= so that booting a snapshot (rootflags=...) works
     awk 'BEGIN{OFS="\t"} $2=="/" && $3=="btrfs" { n=split($4,o,","); s=""; for(i=1;i<=n;i++) if (o[i] !~ /^subvol(id)?=/) s=s (s?",":"") o[i]; $4=s } {print}' \
         "$MNT/etc/fstab" >"$MNT/etc/fstab.new" && mv "$MNT/etc/fstab.new" "$MNT/etc/fstab"
+    if [[ $SWAP_MODE == file && -f $MNT/swap/swapfile ]]; then
+        grep -q '/swap/swapfile' "$MNT/etc/fstab" || printf '/swap/swapfile\tnone\tswap\tdefaults\t0 0\n' >>"$MNT/etc/fstab"
+    fi
 }
 
 enable_svc() {
@@ -662,6 +729,8 @@ EOF
 
     # --- revolt toolbox
     install -Dm755 /usr/local/bin/revolt "$MNT/usr/local/bin/revolt"
+    install -Dm644 "$SHARE/dialogrc" "$MNT/usr/share/revolt-os/dialogrc"     # theme of `revolt rollback`'s menu
+    install -Dm644 "$SHARE/nftables.conf" "$MNT/usr/share/revolt-os/nftables.conf"   # `revolt doctor` points to it
 
     # --- snapper (config name 'root', as revolt expects) + cleanup
     msg "Configuring snapper / grub-btrfs"
@@ -745,6 +814,42 @@ EOF
     rc=$?
     rm -f "$script"
     return $rc
+}
+
+# zram / swapfile settings and the firewall
+phase_security() {
+    case $SWAP_MODE in
+        zram)
+            install -Dm755 "$SHARE/revolt-zram" "$MNT/usr/local/bin/revolt-zram"
+            install -Dm644 "$SHARE/revolt-zram.dinit" "$MNT/etc/dinit.d/revolt-zram"
+            [[ -f $MNT/etc/revolt-os/zram.conf ]] || install -Dm644 /dev/stdin "$MNT/etc/revolt-os/zram.conf" <<'EOF'
+# Revolt zram swap (service revolt-zram). Size in % of the RAM, upper limit in MiB, compression.
+ZRAM_PERCENT=50
+ZRAM_MAX_MB=16384
+ZRAM_ALGO=zstd
+EOF
+            # zram is fast: swap to it eagerly, without read-ahead (values recommended for zram by the kernel docs)
+            install -Dm644 /dev/stdin "$MNT/etc/sysctl.d/99-revolt-zram.conf" <<<$'vm.swappiness = 180\nvm.page-cluster = 0'
+            enable_svc revolt-zram ;;
+        file) info "swap: /swap/swapfile (${SWAP_GB} GiB, subvolume @swap)" ;;
+        *)    info "swap: none" ;;
+    esac
+    # the installer's choices, read by `revolt doctor`
+    printf 'SWAP_MODE=%s\nFIREWALL=%s\nLUKS=%s\n' "$SWAP_MODE" "$FIREWALL" "$LUKS" | install -Dm644 /dev/stdin "$MNT/etc/revolt-os/install.conf"
+
+    # QUIC (cloudflared's default transport, HTTP/3 in browsers) wants bigger UDP buffers than the kernel default;
+    # without them cloudflared logs "failed to sufficiently increase receive buffer size" (quic-go's recommended values)
+    install -Dm644 /dev/stdin "$MNT/etc/sysctl.d/99-revolt-net.conf" <<<$'net.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000'
+
+    if ((FIREWALL)); then
+        msg "Firewall (nftables)"
+        if tpac_each "${BA_FIREWALL_PKGS[@]}"; then
+            install -Dm644 "$SHARE/nftables.conf" "$MNT/etc/nftables.conf"
+            enable_svc nftables
+        else
+            warn "firewall packages could not be installed - no firewall"
+        fi
+    fi
 }
 
 # chaotic-aur + blackarch (+ paru). Offline: keyrings and mirrorlists are packages in the ISO's repo, verified with the
@@ -1232,11 +1337,51 @@ phase_ii() { # EXPERIMENTAL, graphical option only (runs AFTER the full upgrade)
     info "illogical-impulse + end4-pC installed; your dots were applied on top"
 }
 
+# LUKS: GRUB opens the partition (one passphrase), the initramfs then uses a key file stored inside the encrypted
+# root, so the passphrase is not asked a second time. Kernel: cryptdevice=UUID=<luks>:cryptroot (mkinitcpio "encrypt").
+luks_boot_setup() {
+    local uuid kf=$MNT/crypto_keyfile.bin c=$MNT/etc/mkinitcpio.conf g=$MNT/etc/default/grub
+    uuid=$(blkid -s UUID -o value "$ROOT_PART") || die "no UUID on $ROOT_PART"
+    msg "Encryption: key file, initramfs, GRUB"
+    if [[ ! -f $kf ]]; then
+        (umask 077; dd bs=512 count=4 if=/dev/urandom of="$kf" iflag=fullblock status=none) || die "cannot create the key file"
+        # the key file's slot also uses PBKDF2 (GRUB skips nothing it cannot read); its entropy makes iterations moot
+        printf '%s' "$LUKS_PW" | cryptsetup luksAddKey --pbkdf pbkdf2 --pbkdf-force-iterations 1000 "$ROOT_PART" "$kf" -d - \
+            || die "cannot add the key file to $ROOT_PART"
+    fi
+    chmod 000 "$kf"
+    # mkinitcpio: FILES += key file, HOOKS: encrypt before filesystems (keyboard/keymap stay before it for a fallback prompt)
+    grep -q '^FILES=.*crypto_keyfile' "$c" || sed -i -E 's|^FILES=\((.*)\)|FILES=(\1 /crypto_keyfile.bin)|; s|^FILES=\( |FILES=(|' "$c"
+    grep -q '^HOOKS=.*\bencrypt\b' "$c" || sed -i -E '/^HOOKS=/ s/\bfilesystems\b/encrypt filesystems/' "$c"
+    grep -q '^HOOKS=.*\bencrypt\b' "$c" || die "could not add the encrypt hook to mkinitcpio.conf"
+    # mkinitcpio rewrites the images on every kernel update: keep them private (they hold the key file)
+    install -Dm644 /dev/stdin "$MNT/etc/pacman.d/hooks/zz-revolt-initramfs-perms.hook" <<'EOF'
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/initcpio/*
+
+[Action]
+Description = Keeping the initramfs images private (they contain the LUKS key file)...
+When = PostTransaction
+Exec = /bin/sh -c 'chmod 600 /boot/initramfs-*.img 2>/dev/null; exit 0'
+EOF
+    grub_set GRUB_ENABLE_CRYPTODISK y
+    grub_set GRUB_CMDLINE_LINUX "\"cryptdevice=UUID=$uuid:cryptroot cryptkey=rootfs:/crypto_keyfile.bin\""
+    # the passphrase leaves no trace in the installer's memory longer than needed
+    LUKS_PW=""
+    return 0
+}
+
 phase_boot() {
     msg "Enabling pacman snapshots (pre/post)"
     install -Dm755 "$SHARE/revolt-snap" "$MNT/usr/local/bin/revolt-snap"
     install -Dm644 "$SHARE/00-revolt-snap-pre.hook"  "$MNT/etc/pacman.d/hooks/00-revolt-snap-pre.hook"
     install -Dm644 "$SHARE/zz-revolt-snap-post.hook" "$MNT/etc/pacman.d/hooks/zz-revolt-snap-post.hook"
+    # reference copies: `revolt doctor --fix` restores the hooks from here
+    install -Dm644 -t "$MNT/usr/share/revolt-os" "$SHARE/00-revolt-snap-pre.hook" "$SHARE/zz-revolt-snap-post.hook"
 
     msg "Installing GRUB"
     local g="$MNT/etc/default/grub"
@@ -1252,7 +1397,9 @@ phase_boot() {
     grep -q '^GRUB_DISTRIBUTOR=' "$g" || echo 'GRUB_DISTRIBUTOR="Revolt"' >>"$g"
     grep -q '^GRUB_DISABLE_OS_PROBER=' "$g" || echo 'GRUB_DISABLE_OS_PROBER=false' >>"$g"
 
+    ((LUKS)) && luks_boot_setup
     ach mkinitcpio -P >/dev/null 2>&1 || warn "mkinitcpio -P reported problems"
+    ((LUKS)) && chmod 600 "$MNT"/boot/initramfs-*.img 2>/dev/null   # they contain the key file
     # let the user tidy up the firmware boot entries BEFORE grub-install registers the new one
     efi_cleanup
     ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Revolt --recheck \
@@ -1269,7 +1416,7 @@ phase_boot() {
 do_install() {
     # "function|title" - the graphical phases only when chosen
     local -a plan=("phase_disk|Disk" "phase_base|Base system" "phase_configure|Configuring the system"
-                   "phase_repos|Repositories (chaotic-aur, blackarch)")
+                   "phase_security|Swap and firewall" "phase_repos|Repositories (chaotic-aur, blackarch)")
     ((GUI)) && plan+=("phase_gui|Graphical stack" "phase_ii_deps|illogical-impulse packages")
     plan+=("phase_extra|Additional packages (from the ISO)" "phase_upgrade|Update to the newest packages"
            "phase_online|Packages from the network")
@@ -1399,6 +1546,7 @@ if ((rc != 0)); then
 fi
 rm -f "$MNT/etc/sudoers.d/$II_SUDOERS"
 umount -R "$MNT" 2>/dev/null || true
+[[ -e /dev/mapper/cryptroot ]] && cryptsetup close cryptroot 2>/dev/null
 nw=$(ba_warn_count)
 done_btn=()
 ((nw)) && done_btn=(--extra-button --extra-label "Warnings ($nw)")

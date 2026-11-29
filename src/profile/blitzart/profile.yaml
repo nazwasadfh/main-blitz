@@ -46,6 +46,7 @@ livefs:
     - curl
     - dialog
     - zstd
+    - cryptsetup
     - efibootmgr
     - gptfdisk
     - parted

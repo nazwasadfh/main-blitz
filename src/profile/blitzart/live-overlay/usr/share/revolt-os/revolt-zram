@@ -1,0 +1,37 @@
+#!/bin/sh
+# revolt-zram - compressed swap in RAM (Revolt's default swap). Started by dinit (service: revolt-zram).
+# Settings: /etc/revolt-os/zram.conf
+#   ZRAM_PERCENT=50   size in % of the RAM (the RAM is only used as far as pages are really swapped out)
+#   ZRAM_MAX_MB=16384 upper limit
+#   ZRAM_ALGO=zstd    compression
+set -u
+ZRAM_PERCENT=50; ZRAM_MAX_MB=16384; ZRAM_ALGO=zstd
+[ -r /etc/revolt-os/zram.conf ] && . /etc/revolt-os/zram.conf
+state=/run/revolt-zram.dev
+
+case ${1:-} in
+start)
+    [ -e "$state" ] && exit 0
+    modprobe zram 2>/dev/null
+    mem_mb=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+    size=$((mem_mb * ZRAM_PERCENT / 100))
+    [ "$size" -gt "$ZRAM_MAX_MB" ] && size=$ZRAM_MAX_MB
+    dev=$(zramctl --find --size "${size}M" --algorithm "$ZRAM_ALGO") || exit 1
+    mkswap -q -L zram "$dev" >/dev/null || { zramctl --reset "$dev"; exit 1; }
+    swapon -p 100 "$dev" || { zramctl --reset "$dev"; exit 1; }
+    echo "$dev" >"$state"
+    ;;
+stop)
+    [ -r "$state" ] || exit 0
+    dev=$(cat "$state")
+    swapoff "$dev" 2>/dev/null
+    zramctl --reset "$dev" 2>/dev/null
+    rm -f "$state"
+    ;;
+status)
+    zramctl
+    swapon --show
+    ;;
+*)
+    echo "usage: revolt-zram start|stop|status" >&2; exit 2 ;;
+esac

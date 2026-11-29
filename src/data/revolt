@@ -56,8 +56,11 @@ trap cleanup_exit EXIT
 # ---------- system detection ----------
 detect_system() {
     DISTRO="arch"
-    # shellcheck disable=SC1091
-    [[ -r /etc/os-release ]] && . /etc/os-release
+    # read only the fields we use (sourcing the whole file would hit our readonly VERSION, e.g. on distros with VERSION=)
+    local ID="" ID_LIKE=""
+    if [[ -r /etc/os-release ]]; then
+        eval "$(grep -E '^(ID|ID_LIKE|NAME|PRETTY_NAME)=' /etc/os-release)"
+    fi
     case "${ID:-}" in
         artix) DISTRO="artix" ;;
         *) [[ "${ID_LIKE:-}" == *arch* || "${ID:-}" == arch ]] || warn "Unknown distribution (${ID:-?}), treating it as Arch." ;;
@@ -120,10 +123,41 @@ print_snapshot_list() {
     done
 }
 
+# Snapshot picker as a dialog menu (arrow keys, the booted snapshot preselected); returns 1 to fall back to the text list
+pick_snapshots_dialog() {
+    local prompt=$1 multi=$2 default=${3:-} rows row id type pre date cleanup desc label sel
+    local -a items=()
+    have dialog && [[ -r /dev/tty ]] && ( : </dev/tty ) 2>/dev/null && [[ -z ${REVOLT_NO_DIALOG:-} ]] || return 1
+    mapfile -t rows < <(snap_rows)
+    (( ${#rows[@]} )) || { info "No snapshots found."; return 2; }
+    for row in "${rows[@]}"; do
+        IFS=$SEP read -r id type pre date cleanup desc <<<"$row"
+        label=$(printf '%-19.19s  %-6s %s' "$date" "$type" "${desc:--}")
+        [[ -d $SNAP_DIR/$id/home-snapshot ]] && label+="  [+home]"
+        [[ $id == "$default" ]] && label+="  <- booted"
+        if (( multi )); then items+=("$id" "$label" off); else items+=("$id" "$label"); fi
+    done
+    [[ -r /usr/share/revolt-os/dialogrc ]] && export DIALOGRC=/usr/share/revolt-os/dialogrc
+    if (( multi )); then
+        sel=$(dialog --stdout --backtitle "revolt $VERSION" --title "Snapshots" --separate-output \
+            --checklist "$prompt (SPACE selects):" 22 100 15 "${items[@]}" </dev/tty 2>/dev/tty) || { clear; return 3; }
+    else
+        sel=$(dialog --stdout --backtitle "revolt $VERSION" --title "Snapshots" ${default:+--default-item "$default"} \
+            --menu "$prompt:" 22 100 15 "${items[@]}" </dev/tty 2>/dev/tty) || { clear; return 3; }
+    fi
+    clear
+    mapfile -t PICKED <<<"$sel"
+    [[ -n ${PICKED[0]:-} ]] || { PICKED=(); return 3; }
+    return 0
+}
+
 # pick_snapshots <prompt> <multi 0|1> [default-id]  -> PICKED array holds snapper IDs
 pick_snapshots() {
-    local prompt=$1 multi=$2 default=${3:-} ans tok hint="#"
+    local prompt=$1 multi=$2 default=${3:-} ans tok hint="#" rc
     PICKED=()
+    pick_snapshots_dialog "$prompt" "$multi" "$default"; rc=$?
+    (( rc == 0 )) && return 0
+    (( rc == 1 )) || return 1   # 2 = no snapshots, 3 = cancelled
     LIST_LIMIT=0
     print_snapshot_list || return 1
     (( multi )) && hint="# (space separated)"
@@ -884,7 +918,7 @@ usage_health() { cat <<'EOF'
 Usage: revolt health [options]        (aliases: check, alive)
 
 Checks that the system is OK. Sections:
-  pkg  btrfs  disk  boot  services  system  network
+  pkg  btrfs  disk  boot  services  system  network  revolt
 
   -o, --only A[,B]   run only these sections
   -s, --skip A[,B]   skip these sections
@@ -900,8 +934,8 @@ EOF
 }
 
 H_OK=0 H_WARN=0 H_FAIL=0 H_RESULTS=()
-H_JSON=0 H_FIX=0 H_QUIET=0 H_VERBOSE=0 H_ONLY="" H_SKIP=""
-readonly H_SECTIONS="pkg btrfs disk boot services system network"
+H_JSON=0 H_FIX=0 H_QUIET=0 H_VERBOSE=0 H_ONLY="" H_SKIP="" H_DOCTOR=0 H_FIXES=()
+readonly H_SECTIONS="pkg btrfs disk boot services system network revolt"
 
 hres() { # hres <section> <ok|warn|fail|skip> <message>
     local sec=$1 st=$2; shift 2
@@ -915,6 +949,12 @@ hres() { # hres <section> <ok|warn|fail|skip> <message>
         fail) printf '  %s[FAIL]%s %s\n'   "$R" "$N" "$*" ;;
         skip) printf '  %s[SKIP]%s %s\n'   "$C" "$N" "$*" ;;
     esac
+}
+# hfix "<command>": how to fix the previous warning/failure. `revolt doctor` prints it and lists all of them at the end.
+hfix() {
+    H_FIXES+=("$*")
+    (( H_DOCTOR && ! H_JSON )) && printf '         %s-> fix:%s %s\n' "$C" "$N" "$*"
+    return 0
 }
 hverb() { (( H_VERBOSE && ! H_JSON )) && printf '%s\n' "$*" | sed 's/^/           /'; return 0; }
 section_enabled() {
@@ -1147,6 +1187,126 @@ health_network() {
     else hres network fail "DNS resolution failed"; fi
 }
 
+# ---- Revolt's own pieces: snapshots, keyrings, swap, firewall, encryption, graphical user setup
+key_trusted() { # fingerprint -> 0 if pacman trusts it (validity full/ultimate)
+    local v
+    v=$(gpg --homedir /etc/pacman.d/gnupg --with-colons --list-keys "$1" 2>/dev/null | awk -F: '/^pub/ { print $2; exit }')
+    [[ $v == f || $v == u ]]
+}
+
+health_revolt() {
+    local f k fpr bad sw fw u h src n
+    # snapshots
+    if [[ -f /etc/snapper/configs/$SNAPPER_CFG ]]; then hres revolt ok "snapper config '$SNAPPER_CFG' present"
+    else hres revolt fail "snapper config '$SNAPPER_CFG' missing"; hfix "sudo snapper -c $SNAPPER_CFG create-config / (then re-mount @snapshots at /.snapshots)"; fi
+    if mountpoint -q "$SNAP_DIR"; then hres revolt ok "$SNAP_DIR is mounted (@snapshots)"
+    else hres revolt fail "$SNAP_DIR is not mounted"; hfix "sudo mount $SNAP_DIR   (fstab entry for @snapshots)"; fi
+    if [[ -x /usr/local/bin/revolt-snap || -x /usr/local/bin/blitzart-snap ]] \
+       && compgen -G '/etc/pacman.d/hooks/00-*-snap-pre.hook' >/dev/null && compgen -G '/etc/pacman.d/hooks/zz-*-snap-post.hook' >/dev/null; then
+        hres revolt ok "pacman pre/post snapshot hooks installed"
+    else
+        hres revolt warn "pacman snapshot hooks missing - updates are not snapshotted"
+        hfix "sudo install -m644 -t /etc/pacman.d/hooks /usr/share/revolt-os/00-revolt-snap-pre.hook /usr/share/revolt-os/zz-revolt-snap-post.hook"
+        if (( H_FIX )) && [[ -f /usr/share/revolt-os/00-revolt-snap-pre.hook && -x /usr/local/bin/revolt-snap ]]; then
+            install -m644 -t /etc/pacman.d/hooks /usr/share/revolt-os/00-revolt-snap-pre.hook /usr/share/revolt-os/zz-revolt-snap-post.hook \
+                && hres revolt ok "Fixed: snapshot hooks restored"
+        fi
+    fi
+    if [[ $INIT == dinit ]] && pacman -Qq grub-btrfs >/dev/null 2>&1; then
+        if [[ -e /etc/dinit.d/boot.d/grub-btrfsd ]]; then hres revolt ok "grub-btrfsd enabled (new snapshots appear in GRUB)"
+        else
+            hres revolt warn "grub-btrfsd is not enabled - new snapshots do not appear in GRUB"; hfix "sudo dinitctl enable grub-btrfsd"
+            if (( H_FIX )); then dinitctl enable grub-btrfsd >/dev/null 2>&1 && hres revolt ok "Fixed: grub-btrfsd enabled"; fi
+        fi
+    fi
+
+    # keyrings of the third-party repos and of the packages built for the ISO
+    for k in chaotic blackarch revolt; do
+        f=/usr/share/pacman/keyrings/$k-trusted
+        [[ -f $f ]] || continue
+        bad=0
+        while IFS=: read -r fpr _; do [[ $fpr =~ ^[0-9A-Fa-f]{40}$ ]] || continue; key_trusted "$fpr" || bad=$((bad + 1)); done <"$f"
+        if (( bad == 0 )); then hres revolt ok "keyring '$k' trusted"
+        else
+            hres revolt warn "keyring '$k': $bad key(s) not trusted (\"unknown trust\" errors)"; hfix "sudo pacman-key --populate $k"
+            if (( H_FIX )); then pacman-key --populate "$k" >/dev/null 2>&1 && hres revolt ok "Fixed: pacman-key --populate $k"; fi
+        fi
+    done
+
+    # swap (installer choice in /etc/revolt-os/install.conf)
+    sw=$(sed -n 's/^SWAP_MODE=//p' /etc/revolt-os/install.conf 2>/dev/null)
+    case $sw in
+        zram)
+            if swapon --noheadings --show=NAME 2>/dev/null | grep -q zram; then hres revolt ok "zram swap active ($(swapon --noheadings --show=SIZE 2>/dev/null | head -1 | tr -d ' '))"
+            else
+                hres revolt warn "zram swap is configured but not active"; hfix "sudo dinitctl enable revolt-zram && sudo dinitctl start revolt-zram"
+                if (( H_FIX )); then { dinitctl enable revolt-zram || dinitctl start revolt-zram; } >/dev/null 2>&1 && hres revolt ok "Fixed: revolt-zram started"; fi
+            fi ;;
+        file)
+            if swapon --noheadings --show=NAME 2>/dev/null | grep -qx /swap/swapfile; then hres revolt ok "swapfile active (/swap/swapfile)"
+            else hres revolt warn "swapfile configured but not active"; hfix "sudo swapon /swap/swapfile   (fstab: /swap/swapfile none swap defaults 0 0)"; fi ;;
+        none) hres revolt skip "no swap (chosen at installation)" ;;
+    esac
+
+    # firewall
+    fw=$(sed -n 's/^FIREWALL=//p' /etc/revolt-os/install.conf 2>/dev/null)
+    if [[ $fw == 0 ]]; then hres revolt skip "firewall disabled at installation"
+    elif ! have nft; then hres revolt warn "no firewall (nftables not installed)"; hfix "sudo pacman -S nftables nftables-dinit && sudo cp /usr/share/revolt-os/nftables.conf /etc/ && sudo dinitctl enable nftables"
+    elif (( EUID )); then hres revolt skip "firewall state (needs root)"
+    elif nft list table inet revolt >/dev/null 2>&1 || [[ -n $(nft list ruleset 2>/dev/null) ]]; then hres revolt ok "firewall active (nftables)"
+    else
+        hres revolt warn "firewall installed but no rules loaded"; hfix "sudo dinitctl enable nftables && sudo dinitctl start nftables"
+        if (( H_FIX )); then { dinitctl enable nftables || dinitctl start nftables; } >/dev/null 2>&1 && hres revolt ok "Fixed: nftables started"; fi
+    fi
+
+    # encryption
+    src=$(findmnt -no SOURCE / | sed 's/\[.*\]//')
+    if [[ $(lsblk -no TYPE "$src" 2>/dev/null | head -1) == crypt ]]; then
+        hres revolt ok "root is encrypted (LUKS, $src)"
+        if [[ -e /crypto_keyfile.bin ]] && [[ $(stat -c %a /crypto_keyfile.bin) != 0 && $(stat -c %a /crypto_keyfile.bin) != 400 && $(stat -c %a /crypto_keyfile.bin) != 600 ]]; then
+            hres revolt warn "/crypto_keyfile.bin is readable by others"; hfix "sudo chmod 000 /crypto_keyfile.bin"
+            if (( H_FIX )); then chmod 000 /crypto_keyfile.bin && hres revolt ok "Fixed: key file permissions"; fi
+        fi
+        n=$(find /boot -maxdepth 1 -name 'initramfs-*.img' -perm /044 2>/dev/null | wc -l)
+        if (( n )); then
+            hres revolt warn "$n initramfs image(s) readable by others (they contain the LUKS key file)"; hfix "sudo chmod 600 /boot/initramfs-*.img"
+            if (( H_FIX )); then chmod 600 /boot/initramfs-*.img && hres revolt ok "Fixed: initramfs permissions"; fi
+        fi
+    fi
+
+    # old system copies left by `revolt restore`
+    if (( EUID == 0 )) && root_is_btrfs; then
+        n=$(btrfs subvolume list / 2>/dev/null | grep -c '\.broken-') || true
+        (( n )) && { hres revolt warn "$n old system copy(ies) (@.broken-*) take space"; hfix "sudo revolt clean --broken"; }
+    fi
+
+    # graphical setup of every normal user that has a Hyprland config
+    while IFS=: read -r u _ _ _ _ h _; do
+        [[ -d $h/.config/hypr ]] || continue
+        if have hyprpm && [[ -f /usr/local/share/revolt-os/hyprpm-plugins.list ]]; then
+            if [[ -f $h/.local/state/revolt-os/hyprpm.ok || -f $h/.local/state/blitzart/hyprpm.ok ]]; then hres revolt ok "$u: Hyprland plugins installed"
+            else hres revolt warn "$u: Hyprland plugins not (fully) installed"; hfix "as $u: revolt-hyprpm-setup   (after a Hyprland update: revolt-hyprpm-setup --update)"; fi
+        fi
+        if [[ -d $h/.cache/dots-hyprland ]]; then
+            if [[ -x $h/.local/state/quickshell/.venv/bin/python ]]; then hres revolt ok "$u: illogical-impulse python venv present"
+            else hres revolt warn "$u: illogical-impulse python venv missing (widgets that need python fail)"; hfix "as $u: cd ~/.cache/dots-hyprland && ./setup install-setups"; fi
+        fi
+    done < <(getent passwd | awk -F: '$3 >= 1000 && $3 < 60000')
+}
+
+cmd_doctor() {
+    case ${1:-} in -h|--help) cat <<'EOF'
+Usage: revolt doctor [--fix] [health options]
+
+Runs every check of `revolt health` (incl. the Revolt section: snapshots, keyrings, zram/swap, firewall,
+encryption, Hyprland plugins, illogical-impulse venv) and says HOW to fix each problem.
+  --fix    apply the fixes that are safe to do automatically (needs root)
+EOF
+        return 0 ;; esac
+    H_DOCTOR=1
+    cmd_health "$@"
+}
+
 cmd_health() {
     local s
     H_OK=0 H_WARN=0 H_FAIL=0 H_RESULTS=()
@@ -1197,6 +1357,13 @@ cmd_health() {
             warn) warn "$H_WARN warning(s), $H_OK ok." ;;
             fail) printf '%s==> %d failure(s), %d warning(s), %d ok.%s\n' "$R" "$H_FAIL" "$H_WARN" "$H_OK" "$N" ;;
         esac
+        if (( H_DOCTOR && ${#H_FIXES[@]} )); then
+            echo; msg "How to fix"
+            local x; for x in "${H_FIXES[@]}"; do printf '  %s*%s %s\n' "$C" "$N" "$x"; done
+            (( H_FIX )) || printf '\n  revolt doctor --fix applies the safe ones automatically.\n'
+        elif (( ${#H_FIXES[@]} )); then
+            info "revolt doctor shows how to fix these"
+        fi
     fi
     exit $code
 }
@@ -1626,6 +1793,8 @@ Commands:
   snapshot, snap, s         list | create | delete | restore | diff | prune
   restore                   shortcut for 'snapshot restore'
   health,   check, alive    check that the system is healthy
+  doctor                    health + how to fix every problem (--fix applies the safe fixes)
+  rollback                  pick a snapshot from a menu and make it the running system
   clean                     package cache, orphans, old @.broken-* subvolumes
   mirrors                   refresh / rank mirror lists
   pacnew                    list, diff and merge .pacnew/.pacsave files
@@ -1649,6 +1818,8 @@ main() {
         snapshot|snap|s)            cmd_snapshot "$@" ;;
         restore)                    snapshot_restore "$@" ;;
         health|check|alive)         cmd_health "$@" ;;
+        doctor|dr)                  cmd_doctor "$@" ;;
+        rollback|rb)                snapshot_restore "$@" ;;
         clean)                      cmd_clean "$@" ;;
         mirrors)                    cmd_mirrors "$@" ;;
         pacnew)                     cmd_pacnew "$@" ;;

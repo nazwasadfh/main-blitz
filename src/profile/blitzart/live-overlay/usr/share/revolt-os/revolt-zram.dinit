@@ -1,0 +1,4 @@
+# Revolt: compressed swap in RAM (zram), see /usr/local/bin/revolt-zram and /etc/revolt-os/zram.conf
+type = scripted
+command = /usr/local/bin/revolt-zram start
+stop-command = /usr/local/bin/revolt-zram stop
