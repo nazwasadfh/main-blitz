@@ -8,5 +8,6 @@ Target = *
 [Action]
 Description = Creating pre-transaction snapshot (snapper)...
 When = PreTransaction
-Exec = /usr/local/bin/blitzart-snap pre
-Depends = snapper
+# no Depends=: on a build host this hook also fires for pacman --root/pacstrap targets (HookDir is not prefixed
+# with the root), where snapper is missing - then it does nothing instead of failing the transaction
+Exec = /bin/sh -c 'command -v snapper >/dev/null && [ -x /usr/local/bin/blitzart-snap ] || exit 0; exec /usr/local/bin/blitzart-snap pre'

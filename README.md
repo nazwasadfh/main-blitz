@@ -34,8 +34,11 @@ What `build-iso` does, in order (each phase shows a `[####....] n/7` header):
    exists or does not resolve is only a warning and is then installed from the network.
 5. `buildiso -p blitzart -i dinit`.
 
-Size: the full offline ISO is several GB. If `buildiso`/xorriso refuses a squashfs image over 4 GiB on your artools version,
-cache fewer kernels (`BLITZART_KERNELS=linux`) or use `--no-prebuild`.
+Size: the full offline ISO is several GB (xorriso writes images over 4 GiB fine). Smaller: `BLITZART_KERNELS=linux`,
+fewer entries in the catalogue, or `--no-prebuild`.
+
+The build chroot is bind-mounted onto itself while it is used (pacman inside a chroot that is not a mount point cannot
+check the disk space of its cache and refuses every install with "not enough free disk space").
 
 ## Install layout
 

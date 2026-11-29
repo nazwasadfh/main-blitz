@@ -686,7 +686,11 @@ EOF
 
     # --- services
     local s
-    for s in dbus elogind NetworkManager acpid cronie chronyd dinit-user-spawn grub-btrfsd; do enable_svc "$s"; done
+    for s in dbus elogind NetworkManager acpid cronie chronyd grub-btrfsd; do enable_svc "$s"; done
+    # dinit-user-spawn: its package enables it by a pacman hook; only link it when a service file of that name exists
+    if compgen -G "$MNT/etc/dinit.d/boot.d/*user-spawn*" >/dev/null; then info "dinit-user-spawn: enabled by its package"
+    elif [[ -e $MNT/etc/dinit.d/dinit-user-spawn || -e $MNT/usr/lib/dinit.d/dinit-user-spawn ]]; then enable_svc dinit-user-spawn
+    else info "dinit-user-spawn: no service file (the package starts it itself)"; fi
 }
 
 # BlackArch, following https://blackarch.org/strap.sh: download blackarch-keyring and its signature, verify the

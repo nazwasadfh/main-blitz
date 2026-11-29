@@ -16,7 +16,7 @@ live-session:
     - metalog
     - NetworkManager
     - chronyd
-    - dinit-user-spawn
+    # dinit-user-spawn enables itself (pacman hook of the package); listing it here only gives "not found"
   user-services: []
 
 rootfs:

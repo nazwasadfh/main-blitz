@@ -150,12 +150,30 @@ check_deps() {
 }
 
 # ------------------------------------------------------------------ payload / sources
+cleanup() {
+    buildroot_umount
+    [[ -n ${STAGE:-} ]] && rm -rf "$STAGE"
+    return 0
+}
+
 extract_payload() {
     STAGE=$(mktemp -d /tmp/blitzart-stage.XXXXXX)
-    trap 'rm -rf "$STAGE"' EXIT
+    trap cleanup EXIT
     awk '/^__PAYLOAD__$/{f=1;next} f' "$0" | base64 -d | tar -xz -C "$STAGE" \
         || die "cannot unpack the embedded payload (is this file truncated?)"
     [[ -d $STAGE/profile/$PROFILE ]] || die "payload is missing the profile"
+}
+
+# A BlitzArt build host carries the snapshot hooks in /etc/pacman.d/hooks. pacman runs host hooks also for the roots
+# artools installs into, and the old hooks (Depends = snapper) then fail there ("could not satisfy dependencies").
+# Replace them with the current ones, which do nothing where snapper / blitzart-snap is missing.
+update_host_hooks() {
+    local h src=$STAGE/profile/$PROFILE/live-overlay/usr/share/blitzart
+    for h in 00-blitzart-snap-pre.hook zz-blitzart-snap-post.hook; do
+        [[ -f /etc/pacman.d/hooks/$h && -f $src/$h ]] || continue
+        cmp -s "$src/$h" "/etc/pacman.d/hooks/$h" && continue
+        install -m644 "$src/$h" "/etc/pacman.d/hooks/$h" && info "updated this machine's /etc/pacman.d/hooks/$h"
+    done
 }
 
 # replace the COMMON marker line of a BlitzArt script with the shared helpers (same as tools/bundle.sh does for build-iso)
@@ -458,22 +476,40 @@ write_br_conf() { # the chroot's own pacman.conf (paths inside the chroot)
         sed -i "0,/^\[system\]/s||[blitzart-build]\nServer = file:///build/repo\n\n[system]|" "$BUILD_ROOT/etc/pacman.conf"
     fi
     printf '\n[chaotic-aur]\nServer = https://cdn-mirror.chaotic.cx/$repo/$arch\n' >>"$BUILD_ROOT/etc/pacman.conf"
+    # disk space is checked by the host; inside a chroot pacman cannot always map its cachedir to a mount
+    sed -i '/^CheckSpace/d' "$BUILD_ROOT/etc/pacman.conf"
+}
+
+# pacstrap/arch-chroot style tools want the new root to be a MOUNT POINT; without one, pacman inside cannot find the
+# mount of /var/cache/pacman/pkg ("could not determine cachedir mount point" -> "not enough free disk space").
+# The chroot directory is bind-mounted onto itself for the time of the build.
+buildroot_mount() {
+    mkdir -p "$BUILD_ROOT"
+    mountpoint -q "$BUILD_ROOT" || mount --bind "$BUILD_ROOT" "$BUILD_ROOT" || die "cannot bind-mount $BUILD_ROOT"
+    BR_MOUNTED=1
+}
+buildroot_umount() {
+    [[ ${BR_MOUNTED:-0} == 1 ]] || return 0
+    umount -R "$BUILD_ROOT" 2>/dev/null || umount -Rl "$BUILD_ROOT" 2>/dev/null || true
+    BR_MOUNTED=0
 }
 
 buildroot_prepare() {
     msg "Preparing the build chroot ($BUILD_ROOT)"
     if ((CLEAN_BR)) || [[ $(cat "$BUILD_ROOT/.blitzart-buildroot" 2>/dev/null) != "$BUILDROOT_VER" ]]; then
         if [[ -d $BUILD_ROOT ]]; then
-            findmnt -R "$BUILD_ROOT" >/dev/null 2>&1 && umount -R "$BUILD_ROOT" 2>/dev/null
+            BR_MOUNTED=1; buildroot_umount
+            findmnt -R "$BUILD_ROOT" >/dev/null 2>&1 && die "$BUILD_ROOT is still mounted - unmount it and run again"
             rm -rf --one-file-system "$BUILD_ROOT"
         fi
-        mkdir -p "$BUILD_ROOT"
+        buildroot_mount
         local base=(base base-devel git sudo artix-keyring artix-archlinux-support archlinux-keyring)
         # -G: do not copy the host keyring (the chroot gets its own below); older basestrap without -G: copy it
         basestrap -G -C "$STATE_DIR/pacman-dl.conf" "$BUILD_ROOT" "${base[@]}" >/dev/null \
             || basestrap -C "$STATE_DIR/pacman-dl.conf" "$BUILD_ROOT" "${base[@]}" >/dev/null || die "cannot create the build chroot"
         printf %s "$BUILDROOT_VER" >"$BUILD_ROOT/.blitzart-buildroot"
     fi
+    buildroot_mount
     install -Dm644 /etc/pacman.d/mirrorlist "$BUILD_ROOT/etc/pacman.d/mirrorlist"
     install -Dm644 /etc/pacman.d/mirrorlist-arch "$BUILD_ROOT/etc/pacman.d/mirrorlist-arch"
     install -d "$BUILD_ROOT/usr/share/pacman/keyrings"
@@ -676,6 +712,7 @@ prebuild() {
     build_ii_packages
     build_python  || BR_FAILED+=(python)
     build_hyprpm  || BR_FAILED+=(hyprpm-plugins)
+    buildroot_umount
 }
 
 write_ii_packages() {
@@ -973,6 +1010,7 @@ main() {
     ba_step $((++step)) "$steps" "Build dependencies"
     check_deps
     extract_payload
+    update_host_hooks
 
     ba_step $((++step)) "$steps" "Sources"
     sync_repo "$DOTS_URL" "$DOTS_DIR" "dots" "${BLITZART_DOTS_REF:-}"
