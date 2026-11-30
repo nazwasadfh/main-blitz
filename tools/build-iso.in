@@ -132,6 +132,7 @@ check_deps() {
     have curl         || missing+=(curl)
     have bsdtar       || missing+=(libarchive)
     have zstd         || missing+=(zstd)
+    have perl         || missing+=(perl)
     have gpg          || missing+=(gnupg)
     have repo-add     || missing+=(pacman)
     pacman -Qq artix-archlinux-support >/dev/null 2>&1 || missing+=(artix-archlinux-support)
@@ -1032,6 +1033,67 @@ stage_profile() {
     chown -R "$REAL_USER":"$(id -gn "$REAL_USER")" "$WORKSPACE" 2>/dev/null || true
 }
 
+# ------------------------------------------------------------------ live ISO boot menu (GRUB) branding
+# artools takes the live ISO's GRUB menu (language / keyboard / timezone pickers, kernel entries) from the Artix
+# packages and its look from the Artix GRUB theme. buildiso is therefore run in its stages (chroots, squashfs, boot,
+# iso) and, between "boot" and "iso", the finished /boot/grub of the ISO tree is rebranded:
+#   - menu titles and every other "Artix" text: -> Revolt (kernel options such as artixlabel= / artixbasedir= and the volume
+#     label stay untouched: the initramfs finds the boot medium by them)
+#   - the theme: Revolt background, logo, kernel icons, colours (src/data/grub-theme)
+# With an artools that has no stages the ISO is built in one go and keeps the Artix boot menu (warning).
+
+find_iso_root() {
+    local d
+    for d in /var/lib/artools "$WORKSPACE" "$REAL_HOME/artools-workspace"; do
+        [[ -d $d ]] || continue
+        find "$d" -maxdepth 4 -type d -path "*/buildiso/$PROFILE/iso" 2>/dev/null
+    done | while read -r d; do [[ -f $d/boot/grub/kernels.cfg || -f $d/boot/grub/grub.cfg ]] && echo "$d"; done | head -1
+}
+
+rebrand_boot_menu() { # <iso_root>
+    local grub=$1/boot/grub src=$STAGE/data/grub-theme t f n=0
+    [[ -d $grub ]] || return 1
+    # 1) texts in the menu entries' titles (first quoted string of menuentry/submenu/menu) and in echo lines
+    for f in "$grub"/*.cfg; do
+        [[ -f $f ]] || continue
+        perl -pi -e '
+            if (/^\s*(menuentry|submenu|menu)\b/) {
+                s{"([^"]*)"}{ my $t = $1; $t =~ s/\bartix\.(x86_64|i686)\b/Revolt ($1)/gi;
+                              $t =~ s/Artix Linux|\bArtix\b|\bartix\b/Revolt/g; "\"$t\"" }e;
+            }
+            # any other visible text: the capitalised name only (options/paths use artix / ARTIX and stay)
+            s/Artix Linux/Revolt/g; s/\bArtix\b/Revolt/g;
+        ' "$f" && n=$((n + 1))
+    done
+    # 2) the theme (whatever theme directory the menu uses; the Artix one is "artix")
+    for t in "$grub"/themes/*/; do
+        [[ -f $t/theme.txt ]] || continue
+        cp -f "$src"/*.png "$src/theme.txt" "$t"
+        mkdir -p "$t/icons"; cp -f "$src"/icons/*.png "$t/icons/"
+        info "boot menu theme: $(basename "$t") -> Revolt"
+    done
+    info "boot menu texts: $n file(s) rebranded"
+    return 0
+}
+
+build_iso_branded() {
+    local root
+    # stages: chroots (-x, cleans first), squashfs (-sc), boot (-bc), iso (-zc). buildiso ends every stage but the
+    # last with "Continue ..." and exit status 1 - the result is checked instead.
+    buildiso -p "$PROFILE" -i "$INIT" -x  || true
+    buildiso -p "$PROFILE" -i "$INIT" -sc || true
+    buildiso -p "$PROFILE" -i "$INIT" -bc || true
+    root=$(find_iso_root)
+    if [[ -z $root || ! -f $root/boot/grub/kernels.cfg ]]; then
+        warn "buildiso stages did not produce the boot files - building in one go (the boot menu keeps the Artix branding)"
+        buildiso -p "$PROFILE" -i "$INIT"
+        return
+    fi
+    msg "Rebranding the live ISO boot menu ($root/boot/grub)"
+    rebrand_boot_menu "$root" || warn "could not rebrand the boot menu"
+    buildiso -p "$PROFILE" -i "$INIT" -zc
+}
+
 # ------------------------------------------------------------------ ISO name
 # revolt-blitz-<day>-<month, 3 letters>-<year>-<hour>:<minute>-<arch>.iso, e.g. revolt-blitz-29-nov-2026-16:43-x86_64.iso
 # (time of the end of the build). Files next to it that artools made for the same image (checksums, signatures:
@@ -1098,7 +1160,7 @@ main() {
         return 0
     fi
     ba_step $((++step)) "$steps" "Building the ISO (buildiso -p $PROFILE -i $INIT)"
-    buildiso -p "$PROFILE" -i "$INIT"
+    build_iso_branded
 
     local iso
     iso=$(find "$WORKSPACE/iso" /var/lib/artools/iso "$REAL_HOME/artools-workspace/iso" -name '*.iso' -newer "$STAGE" 2>/dev/null | sort | tail -n1 || true)

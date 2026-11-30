@@ -224,6 +224,15 @@ The choices are recorded in `/etc/revolt-os/install.conf` for `revolt doctor`.
   preselected); the chosen one becomes the running system after a reboot, the previous one is kept as `@.broken-<date>`.
   Without `dialog` (or with `REVOLT_NO_DIALOG=1`) the numbered text list is used.
 
+## Live ISO boot menu
+
+The menu before the live system starts (kernel entries, language / keyboard / timezone pickers) comes from Artix'
+GRUB files. `build-iso` runs `buildiso` in its stages (`-x`, `-sc`, `-bc`, `-zc`) and rebrands the ISO's `/boot/grub`
+before the image is written: every "Artix" title/text becomes "Revolt" (kernel entries: "From CD/DVD/ISO: Revolt
+(x86_64)"), and the theme gets Revolt's background, logo, kernel icons and colours (`src/data/grub-theme`). Kernel
+options such as `artixlabel=` / `artixbasedir=` and the ISO volume label are left alone - the initramfs finds the boot
+medium by them. With an artools that cannot build in stages the ISO is built in one go and keeps the Artix menu.
+
 ## Installer look
 
 `dialog` uses a Revolt theme (`/usr/share/revolt-os/dialogrc`: dark, magenta accent, cyan selection), a welcome screen

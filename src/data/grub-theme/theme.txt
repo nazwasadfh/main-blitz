@@ -1,0 +1,47 @@
+# Revolt live ISO boot menu (replaces the Artix theme's files in /boot/grub/themes/artix of the ISO; build-iso)
+message-font: "u_vga16 16"
+message-color: "#f0f0f5"
+message-bg-color: "#0a0a10"
+terminal-font: "u_vga16 16"
+desktop-image: "background.png"
+desktop-color: "#0a0a10"
+title-text: ""
+
++ image {
+    left = 6%
+    top = 3%
+    width = 256
+    height = 256
+    file = "logo.png"
+}
+
++ boot_menu {
+    left = 6%
+    top = 32%
+    width = 52%
+    height = 56%
+    item_font = "u_vga16 16"
+    item_color = "#e8e6ef"
+    selected_item_font = "u_vga16 16"
+    selected_item_color = "#ffffff"
+    selected_item_pixmap_style = "highlight_*.png"
+    icon_height = 28
+    icon_width = 28
+    item_height = 32
+    item_padding = 0
+    item_icon_space = 32
+    item_spacing = 2
+    scrollbar = true
+    scrollbar_width = 8
+    scrollbar_thumb = "slider_*.png"
+}
+
++ label {
+    left = 6%
+    top = 92%
+    width = 60%
+    height = 20
+    text = "Up/Down: choose   Enter: boot   e: edit options   c: console"
+    font = "u_vga16 16"
+    color = "#8f8aa3"
+}
