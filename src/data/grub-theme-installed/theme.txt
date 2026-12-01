@@ -1,0 +1,53 @@
+# Revolt GRUB theme of the installed system (/usr/share/grub/themes/revolt, GRUB_THEME in /etc/default/grub).
+# Same look as the live ISO's menu. Font: unicode.pf2 of the grub package (grub-install copies it, the installer also
+# puts a copy next to this file).
+message-font: "Unifont Regular 16"
+message-color: "#f0f0f5"
+message-bg-color: "#0a0a10"
+terminal-font: "Unifont Regular 16"
+desktop-image: "background.png"
+desktop-color: "#0a0a10"
+title-text: ""
+
++ boot_menu {
+    left = 6%
+    top = 20%
+    width = 52%
+    height = 62%
+    item_font = "Unifont Regular 16"
+    item_color = "#e8e6ef"
+    selected_item_font = "Unifont Regular 16"
+    selected_item_color = "#ffffff"
+    selected_item_pixmap_style = "highlight_*.png"
+    icon_height = 28
+    icon_width = 28
+    item_height = 32
+    item_padding = 0
+    item_icon_space = 32
+    item_spacing = 2
+    scrollbar = true
+    scrollbar_width = 8
+    scrollbar_thumb = "slider_*.png"
+}
+
+# countdown (GRUB_TIMEOUT)
++ label {
+    id = "__timeout__"
+    left = 6%
+    top = 86%
+    width = 52%
+    height = 20
+    text = "Booting the selected entry in %d s"
+    font = "Unifont Regular 16"
+    color = "#22d3ee"
+}
+
++ label {
+    left = 6%
+    top = 92%
+    width = 60%
+    height = 20
+    text = "Up/Down: choose   Enter: boot   e: edit   c: console   (snapshots: Revolt snapshots)"
+    font = "Unifont Regular 16"
+    color = "#8f8aa3"
+}

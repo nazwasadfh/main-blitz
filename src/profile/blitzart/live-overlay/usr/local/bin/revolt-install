@@ -1397,6 +1397,23 @@ phase_boot() {
     grep -q '^GRUB_DISTRIBUTOR=' "$g" || echo 'GRUB_DISTRIBUTOR="Revolt"' >>"$g"
     grep -q '^GRUB_DISABLE_OS_PROBER=' "$g" || echo 'GRUB_DISABLE_OS_PROBER=false' >>"$g"
 
+    # Revolt theme (same look as the live ISO's menu): background, icons, colours; font = the grub package's Unifont
+    local th=$MNT/usr/share/grub/themes/revolt
+    if [[ -f $SHARE/grub-theme/theme.txt ]]; then
+        install -d "$th/icons"
+        cp -r "$SHARE"/grub-theme/. "$th/"
+        [[ -f $MNT/usr/share/grub/unicode.pf2 ]] && cp "$MNT/usr/share/grub/unicode.pf2" "$th/unicode.pf2"
+        grub_set GRUB_THEME '"/usr/share/grub/themes/revolt/theme.txt"'
+        grub_set GRUB_GFXMODE auto
+        grep -qE '^GRUB_TERMINAL_OUTPUT=console' "$g" && sed -i 's/^GRUB_TERMINAL_OUTPUT=console/#GRUB_TERMINAL_OUTPUT=console/' "$g"
+    fi
+    # grub-btrfs: the snapshots' submenu carries the system's name (default: "Arch Linux snapshots")
+    local gb=$MNT/etc/default/grub-btrfs/config
+    if [[ -f $gb ]]; then
+        if grep -qE '^#?GRUB_BTRFS_SUBMENUNAME=' "$gb"; then sed -i -E 's|^#?GRUB_BTRFS_SUBMENUNAME=.*|GRUB_BTRFS_SUBMENUNAME="Revolt snapshots"|' "$gb"
+        else echo 'GRUB_BTRFS_SUBMENUNAME="Revolt snapshots"' >>"$gb"; fi
+    fi
+
     ((LUKS)) && luks_boot_setup
     ach mkinitcpio -P >/dev/null 2>&1 || warn "mkinitcpio -P reported problems"
     ((LUKS)) && chmod 600 "$MNT"/boot/initramfs-*.img 2>/dev/null   # they contain the key file

@@ -990,6 +990,8 @@ stage_profile() {
     (cd "$SDDM_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$sh/sddm-theme/sddm-slice"
     patch_sddm_theme "$sh/sddm-theme/sddm-slice"
 
+    # GRUB theme of the installed system (revolt-install puts it in /usr/share/grub/themes/revolt)
+    cp -r "$STAGE/data/grub-theme-installed" "$sh/grub-theme"
     fetch_cursor_theme "$sh/cursors"
     fetch_google_fonts "$sh/fonts"
 

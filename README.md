@@ -233,6 +233,10 @@ before the image is written: every "Artix" title/text becomes "Revolt" (kernel e
 options such as `artixlabel=` / `artixbasedir=` and the ISO volume label are left alone - the initramfs finds the boot
 medium by them. With an artools that cannot build in stages the ISO is built in one go and keeps the Artix menu.
 
+The installed system gets the same look: `/usr/share/grub/themes/revolt` (`GRUB_THEME`), the same background with
+"Grand Unified Bootloader for GNU" under REVOLT, Unifont from the grub package, and grub-btrfs' submenu is called
+"Revolt snapshots". Both backgrounds are made by `tools/make-grub-art.py` (Pillow; the PNGs are committed).
+
 ## Installer look
 
 `dialog` uses a Revolt theme (`/usr/share/revolt-os/dialogrc`: dark, magenta accent, cyan selection), a welcome screen
