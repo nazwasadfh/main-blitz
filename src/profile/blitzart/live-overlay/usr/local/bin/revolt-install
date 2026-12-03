@@ -702,6 +702,12 @@ EOF
     ach useradd -m -G wheel,audio,video,storage,input,optical -s /usr/bin/zsh "$USER_NAME" || die "useradd failed"
     echo "$USER_NAME:$USER_PW" | ach chpasswd
     install -Dm440 /dev/stdin "$MNT/etc/sudoers.d/10-wheel" <<<'%wheel ALL=(ALL:ALL) ALL'
+    # group "powermanagment": poweroff / reboot / suspend without a password (the new user is a member)
+    ach groupadd -f powermanagment
+    ach gpasswd -a "$USER_NAME" powermanagment >/dev/null
+    install -Dm440 "$SHARE/sudoers-powermanagment" "$MNT/etc/sudoers.d/20-powermanagment"
+    ach visudo -c -q -f /etc/sudoers.d/20-powermanagment \
+        || { rm -f "$MNT/etc/sudoers.d/20-powermanagment"; warn "sudoers rule for powermanagment rejected by visudo - not installed"; }
     ach chsh -s /usr/bin/zsh root
 
     # --- dots (from the ISO, no download)

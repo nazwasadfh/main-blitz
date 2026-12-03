@@ -193,6 +193,13 @@ blackarch keyrings/mirrorlists from the ISO, paru) -> graphical stack -> ii pack
 - **Offline** and something is not on the ISO: the installer asks - configure the network (nmtui) and install it, skip it
   (at least one selected kernel must be on the ISO), or go back.
 
+## Power management without a password
+
+The group **powermanagment** may run `poweroff`, `reboot`, `halt`, `shutdown` (with any options) and
+`loginctl poweroff|reboot|suspend|hibernate|hybrid-sleep|suspend-then-hibernate` through sudo **without a password**
+(`/etc/sudoers.d/20-powermanagment`, checked with `visudo` during the installation). Nothing else is allowed without a
+password. The user created by the installer is a member; add others with `sudo gpasswd -a USER powermanagment`.
+
 ## Encryption, swap, firewall (installer options)
 
 - **Encryption** (`Encryption`, default off): the root partition becomes LUKS2, btrfs with the same subvolumes inside;

@@ -1,0 +1,12 @@
+# Revolt: members of the group "powermanagment" may switch the machine off, restart it and put it to sleep
+# without a password (installed as /etc/sudoers.d/20-powermanagment; add a user: sudo gpasswd -a USER powermanagment).
+# Only these commands - nothing else runs without a password. Both /usr/bin and /usr/sbin are listed: sudo matches
+# the path a program is called by, and /usr/sbin is only a link to /usr/bin on Artix.
+Cmnd_Alias REVOLT_POWER = /usr/bin/poweroff, /usr/bin/poweroff *, /usr/sbin/poweroff, /usr/sbin/poweroff *, \
+                          /usr/bin/reboot, /usr/bin/reboot *, /usr/sbin/reboot, /usr/sbin/reboot *, \
+                          /usr/bin/halt, /usr/bin/halt *, /usr/sbin/halt, /usr/sbin/halt *, \
+                          /usr/bin/shutdown, /usr/bin/shutdown *, /usr/sbin/shutdown, /usr/sbin/shutdown *, \
+                          /usr/bin/loginctl poweroff, /usr/bin/loginctl reboot, \
+                          /usr/bin/loginctl suspend, /usr/bin/loginctl hibernate, \
+                          /usr/bin/loginctl hybrid-sleep, /usr/bin/loginctl suspend-then-hibernate
+%powermanagment ALL=(root) NOPASSWD: REVOLT_POWER
