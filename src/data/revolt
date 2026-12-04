@@ -1294,6 +1294,171 @@ health_revolt() {
     done < <(getent passwd | awk -F: '$3 >= 1000 && $3 < 60000')
 }
 
+# ======================================================================== firewall ports (revolt fw)
+# Ports opened for programs you run (SSH server, KDE Connect, LocalSend, a dev server ...). They are kept in the sets
+# open_tcp / open_udp of /etc/nftables.conf (between "# BEGIN revolt fw" and "# END revolt fw"), so they survive
+# a reboot, and the file is loaded again right away. Everything else stays blocked.
+FW_CONF=${REVOLT_FW_CONF:-/etc/nftables.conf}
+FW_TCP=() FW_UDP=()
+
+# named services -> port specs
+fw_service() {
+    case ${1,,} in
+        ssh)        echo "22/tcp" ;;
+        http)       echo "80/tcp" ;;
+        https)      echo "443/tcp 443/udp" ;;
+        kdeconnect|kde-connect|gsconnect) echo "1714-1764/both" ;;
+        localsend)  echo "53317/both" ;;
+        syncthing)  echo "22000/both 21027/udp" ;;
+        samba|smb)  echo "445/tcp 139/tcp 137-138/udp" ;;
+        minecraft)  echo "25565/tcp" ;;
+        *)          return 1 ;;
+    esac
+}
+
+fw_usage() {
+    cat <<'USAGE'
+Usage: revolt fw [status]                       what is open (and whether the firewall is running)
+       revolt fw open  SPEC...                  open ports (root)
+       revolt fw close SPEC...                  close them again (root)
+       revolt fw reload                         load /etc/nftables.conf again (root)
+
+SPEC: PORT or FIRST-LAST, optionally /tcp (default), /udp or /both - or a service name:
+      ssh http https kdeconnect localsend syncthing samba minecraft
+Examples: revolt fw open 22/tcp     revolt fw open 3000-3010     revolt fw open kdeconnect     revolt fw close ssh
+
+Only incoming connections need this: everything going out (browsers, git, cloudflared ...) already works.
+USAGE
+}
+
+# file -> FW_TCP / FW_UDP
+fw_read() {
+    FW_TCP=(); FW_UDP=()
+    local line set els
+    [[ -r $FW_CONF ]] || return 1
+    while read -r line; do
+        [[ $line =~ ^set\ open_(tcp|udp)\ \{.*elements\ =\ \{([^}]*)\} ]] || continue
+        set=${BASH_REMATCH[1]}; els=${BASH_REMATCH[2]//,/ }
+        # shellcheck disable=SC2206
+        if [[ $set == tcp ]]; then FW_TCP=($els); else FW_UDP=($els); fi
+    done < <(sed -n '/# BEGIN revolt fw/,/# END revolt fw/p' "$FW_CONF")
+    return 0
+}
+
+fw_has_block() { grep -q '# BEGIN revolt fw' "$FW_CONF" 2>/dev/null; }
+
+# an nftables.conf from before `revolt fw`: add the sets and the two accept rules to Revolt's table
+fw_migrate() {
+    grep -q '^table inet revolt {' "$FW_CONF" || die "$FW_CONF is not Revolt's firewall (no 'table inet revolt') - edit it by hand"
+    cp -a "$FW_CONF" "$FW_CONF.bak-revolt-fw"
+    awk '
+        /^table inet revolt \{/ { print; print "    # BEGIN revolt fw - ports opened with `revolt fw open` (managed by the command; edits here are overwritten)";
+                                  print "    set open_tcp { type inet_service; flags interval; }";
+                                  print "    set open_udp { type inet_service; flags interval; }"; print "    # END revolt fw"; next }
+        /chain input \{/ { inp = 1 }
+        inp && /^[[:space:]]*\}/ { print "        # ports opened with `revolt fw open`"; print "        tcp dport @open_tcp accept"; print "        udp dport @open_udp accept"; inp = 0 }
+        { print }' "$FW_CONF.bak-revolt-fw" >"$FW_CONF"
+    info "added the revolt fw sets to $FW_CONF (backup: $FW_CONF.bak-revolt-fw)"
+}
+
+fw_set_line() { # name elements...
+    local n=$1; shift
+    if (($#)); then printf '    set %s { type inet_service; flags interval; elements = { %s } }\n' "$n" "$(printf '%s\n' "$@" | sort -n -t- -k1,1 | paste -sd, - | sed 's/,/, /g')"
+    else printf '    set %s { type inet_service; flags interval; }\n' "$n"; fi
+}
+
+# FW_TCP / FW_UDP -> file, checked with nft -c, loaded if the firewall runs
+fw_write() {
+    local tmp bak
+    tmp=$(mktemp); bak=$(mktemp)
+    cp -a "$FW_CONF" "$bak"
+    awk -v tcp="$(fw_set_line open_tcp "${FW_TCP[@]}")" -v udp="$(fw_set_line open_udp "${FW_UDP[@]}")" '
+        /# BEGIN revolt fw/ { print; print tcp; print udp; skip = 1; next }
+        /# END revolt fw/   { skip = 0 }
+        !skip { print }' "$bak" >"$tmp"
+    if ! nft -c -f "$tmp" >/dev/null 2>&1; then
+        rm -f "$tmp" "$bak"; die "the new rules do not load (nft -c) - nothing changed"
+    fi
+    cat "$tmp" >"$FW_CONF"; rm -f "$tmp"
+    if nft list table inet revolt >/dev/null 2>&1; then
+        nft -f "$FW_CONF" || { cat "$bak" >"$FW_CONF"; nft -f "$FW_CONF" 2>/dev/null; rm -f "$bak"; die "loading failed - previous rules restored"; }
+        ok "firewall updated"
+    else
+        warn "the firewall is not running - saved, active when nftables starts (sudo dinitctl start nftables)"
+    fi
+    rm -f "$bak"
+}
+
+# SPEC -> lines "tcp PORT" / "udp PORT"
+fw_parse() {
+    local spec=$1 port proto a b s
+    if s=$(fw_service "$spec"); then for spec in $s; do fw_parse "$spec" || return 1; done; return 0; fi
+    port=${spec%%/*}; proto=tcp; [[ $spec == */* ]] && proto=${spec#*/}
+    [[ $proto =~ ^(tcp|udp|both)$ ]] || { warn "unknown protocol in '$spec' (tcp, udp or both)"; return 1; }
+    if [[ $port =~ ^([0-9]{1,5})(-([0-9]{1,5}))?$ ]]; then
+        a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[3]:-$a}
+        (( a >= 1 && b <= 65535 && a <= b )) || { warn "port out of range in '$spec' (1-65535)"; return 1; }
+        [[ $a == "$b" ]] && port=$a || port=$a-$b
+    else
+        warn "not a port, range or known service: '$spec' (revolt fw help)"; return 1
+    fi
+    [[ $proto == tcp || $proto == both ]] && echo "tcp $port"
+    [[ $proto == udp || $proto == both ]] && echo "udp $port"
+    return 0
+}
+
+fw_status() {
+    fw_read || die "$FW_CONF not found - the firewall is not installed (revolt doctor)"
+    if nft list table inet revolt >/dev/null 2>&1; then msg "Firewall: running"
+    elif (( EUID )); then msg "Firewall: (run as root to see whether it is running)"
+    else msg "Firewall: NOT running   (sudo dinitctl enable nftables)"; fi
+    if (( ${#FW_TCP[@]} + ${#FW_UDP[@]} == 0 )); then info "no ports open for incoming connections (all blocked)"
+    else
+        (( ${#FW_TCP[@]} )) && info "open TCP: ${FW_TCP[*]}"
+        (( ${#FW_UDP[@]} )) && info "open UDP: ${FW_UDP[*]}"
+    fi
+    fw_has_block || info "(this nftables.conf has no revolt fw section yet - the first 'revolt fw open' adds it)"
+}
+
+cmd_fw() {
+    local sub=${1:-status}; shift || true
+    case $sub in
+        status|list|ls) fw_status; return ;;
+        help|-h|--help) fw_usage; return ;;
+        open|allow|close|deny|remove|reload) ;;
+        *) fw_usage; die "unknown: revolt fw $sub" ;;
+    esac
+    need_root
+    have nft || die "nftables is not installed (sudo pacman -S nftables nftables-dinit)"
+    [[ -f $FW_CONF ]] || die "$FW_CONF not found"
+    if [[ $sub == reload ]]; then nft -f "$FW_CONF" && ok "loaded $FW_CONF"; return; fi
+    (($#)) || { fw_usage; die "which port? e.g. revolt fw $sub 22/tcp"; }
+    fw_has_block || fw_migrate
+    fw_read
+    local spec item proto port changed=0 p; local -a list cur rest
+    for spec in "$@"; do
+        mapfile -t list < <(fw_parse "$spec") || true
+        (( ${#list[@]} )) || die "nothing changed"
+        for item in "${list[@]}"; do
+            proto=${item% *}; port=${item#* }
+            if [[ $proto == tcp ]]; then cur=("${FW_TCP[@]}"); else cur=("${FW_UDP[@]}"); fi
+            case $sub in
+                open|allow)
+                    if [[ " ${cur[*]} " == *" $port "* ]]; then info "$port/$proto is already open"; continue; fi
+                    cur+=("$port"); info "open  $port/$proto" ;;
+                *)
+                    if [[ " ${cur[*]} " != *" $port "* ]]; then info "$port/$proto was not open"; continue; fi
+                    rest=(); for p in "${cur[@]}"; do [[ $p == "$port" ]] || rest+=("$p"); done
+                    cur=("${rest[@]}"); info "close $port/$proto" ;;
+            esac
+            changed=1
+            if [[ $proto == tcp ]]; then FW_TCP=("${cur[@]}"); else FW_UDP=("${cur[@]}"); fi
+        done
+    done
+    (( changed )) && fw_write
+    return 0
+}
+
 cmd_doctor() {
     case ${1:-} in -h|--help) cat <<'EOF'
 Usage: revolt doctor [--fix] [health options]
@@ -1795,6 +1960,7 @@ Commands:
   health,   check, alive    check that the system is healthy
   doctor                    health + how to fix every problem (--fix applies the safe fixes)
   rollback                  pick a snapshot from a menu and make it the running system
+  fw [open|close] PORT      firewall: open / close ports for incoming connections (revolt fw help)
   clean                     package cache, orphans, old @.broken-* subvolumes
   mirrors                   refresh / rank mirror lists
   pacnew                    list, diff and merge .pacnew/.pacsave files
@@ -1819,6 +1985,7 @@ main() {
         restore)                    snapshot_restore "$@" ;;
         health|check|alive)         cmd_health "$@" ;;
         doctor|dr)                  cmd_doctor "$@" ;;
+        fw|firewall|port|ports)     cmd_fw "$@" ;;
         rollback|rb)                snapshot_restore "$@" ;;
         clean)                      cmd_clean "$@" ;;
         mirrors)                    cmd_mirrors "$@" ;;

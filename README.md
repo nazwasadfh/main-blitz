@@ -185,8 +185,9 @@ blackarch keyrings/mirrorlists from the ISO, paru) -> graphical stack -> ii pack
 
 - **Kernels:** linux, linux-lts, linux-zen, linux-hardened (+ headers) - all on the ISO. The checklist marks each one
   `[ISO]` or `[online]` (e.g. with `REVOLT_KERNELS=linux`).
-- **Additional packages:** a checklist of the catalogue (graphics drivers pre-ticked for the GPUs found in `/sys/bus/pci`),
-  each entry marked `[ISO]` / `[online]`, plus a free-text field for anything else.
+- **Additional packages:** the catalogue grouped in categories - Graphics drivers (pre-ticked for the GPUs found in
+  `/sys/bus/pci`), Internet, Multimedia, Graphics, System tools, Containers & compatibility - one checklist per category,
+  each entry marked `[ISO]` / `[online]`, plus "Other packages" to type any name.
 - What is on the ISO is installed before the final update; what is not is installed **from the network after it**
   ("Packages from the network" phase), so nothing mixes old and new versions. If one package fails, the others are
   installed one by one instead of all failing together.
@@ -219,6 +220,20 @@ password. The user created by the installer is a member; add others with `sudo g
   KDE Connect and LocalSend are in the file.
 
 The choices are recorded in `/etc/revolt-os/install.conf` for `revolt doctor`.
+
+## revolt fw (opening ports)
+
+Incoming connections are blocked by the firewall; `revolt fw` opens ports for programs you run:
+
+    revolt fw                       # what is open, and whether the firewall runs
+    sudo revolt fw open 22/tcp      # PORT or FIRST-LAST, /tcp (default) /udp /both
+    sudo revolt fw open kdeconnect  # services: ssh http https kdeconnect localsend syncthing samba minecraft
+    sudo revolt fw close 22/tcp
+
+The ports live in the sets `open_tcp` / `open_udp` of `/etc/nftables.conf` (between `# BEGIN revolt fw` and
+`# END revolt fw`), so they survive a reboot; every change is checked with `nft -c` and loaded right away (the old rules
+come back if loading fails). An `nftables.conf` from before this command gets the section added on first use
+(backup `*.bak-revolt-fw`). Tested in network namespaces: opened ports are reachable, closed ones blocked again.
 
 ## revolt doctor, revolt rollback
 

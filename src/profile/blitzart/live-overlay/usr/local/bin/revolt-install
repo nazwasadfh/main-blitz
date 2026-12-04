@@ -250,26 +250,64 @@ extra_summary() {
     ((n)) && echo "$n packages" || echo none
 }
 
-cfg_extra() {
-    local items=() i e key sel x pk
-    for i in "${!BA_DRIVER_CHOICES[@]}"; do
-        e=${BA_DRIVER_CHOICES[i]}; key=d$((i + 1))
+# catalogue key (d<n> driver set, a<n> app) -> its entry
+choice_entry() {
+    local i=${1:1}
+    case $1 in d*) echo "${BA_DRIVER_CHOICES[i - 1]:-}" ;; a*) echo "${BA_EXTRA_CHOICES[i - 1]:-}" ;; esac
+}
+# all keys, in catalogue order
+choice_keys() {
+    local i
+    for i in "${!BA_DRIVER_CHOICES[@]}"; do echo "d$((i + 1))"; done
+    for i in "${!BA_EXTRA_CHOICES[@]}"; do echo "a$((i + 1))"; done
+}
+choice_picked() { [[ " ${EXTRA_SEL[*]} " == *" $1 "* ]]; }
+
+# one checklist for one category; replaces that category's picks in EXTRA_SEL
+cfg_extra_category() {
+    local cat=$1 k e items=() sel keep=() pk
+    while read -r k; do
+        e=$(choice_entry "$k"); [[ $(ba_choice_cat "$e") == "$cat" ]] || continue
         mapfile -t pk < <(ba_choice_pkgs "$e")
-        items+=("$key" "$(printf '%-48s %s' "${e#*|}" "$(src_tag "${pk[@]}")")" "$([[ " ${EXTRA_SEL[*]} " == *" $key "* ]] && echo on || echo off)")
-    done
-    for i in "${!BA_EXTRA_CHOICES[@]}"; do
-        e=${BA_EXTRA_CHOICES[i]}; key=a$((i + 1))
-        mapfile -t pk < <(ba_choice_pkgs "$e")
-        items+=("$key" "$(printf '%-48s %s' "${e#*|}" "$(src_tag "${pk[@]}")")" "$([[ " ${EXTRA_SEL[*]} " == *" $key "* ]] && echo on || echo off)")
-    done
-    sel=$(DLG --stdout --title "Additional packages" --checklist \
-"Pick what to install (space = toggle). d* = graphics drivers (pre-ticked for the GPUs found here).
-[ISO] = on this ISO, [online] = downloaded during the installation." 24 90 16 "${items[@]}") || return
+        items+=("$k" "$(printf '%-46s %s' "$(ba_choice_desc "$e")" "$(src_tag "${pk[@]}")")" "$(choice_picked "$k" && echo on || echo off)")
+    done < <(choice_keys)
+    local n=$((${#items[@]} / 3))
+    sel=$(DLG --stdout --title "$cat" --checklist "SPACE toggles, ENTER returns to the categories.\n[ISO] = on this ISO, [online] = downloaded during the installation." \
+        $((n + 9)) 86 "$n" "${items[@]}") || return 0
+    for k in "${EXTRA_SEL[@]}"; do [[ $(ba_choice_cat "$(choice_entry "$k")") == "$cat" ]] || keep+=("$k"); done
     # shellcheck disable=SC2206
-    EXTRA_SEL=(${sel//\"/})
-    x=$(input "Additional packages" "More packages (space separated, any enabled repo - from the network if not on the ISO):" "$EXTRA_PKGS") || return
-    if valid_pkg_list "$x"; then EXTRA_PKGS=$x
-    else msgbox "Invalid package name. Allowed: letters, digits and @ . _ + - (no leading dash)."; fi
+    EXTRA_SEL=("${keep[@]}" ${sel//\"/})
+}
+
+cfg_extra() {
+    local cats=() c k n total choice i items x
+    local -A seen=()   # (category names contain spaces and prefixes of each other: exact match only)
+    while read -r k; do
+        c=$(ba_choice_cat "$(choice_entry "$k")")
+        [[ -n ${seen[$c]:-} ]] || { seen[$c]=1; cats+=("$c"); }
+    done < <(choice_keys)
+    while :; do
+        items=()
+        for i in "${!cats[@]}"; do
+            n=0; total=0
+            while read -r k; do
+                [[ $(ba_choice_cat "$(choice_entry "$k")") == "${cats[i]}" ]] || continue
+                total=$((total + 1)); choice_picked "$k" && n=$((n + 1))
+            done < <(choice_keys)
+            items+=("$((i + 1))" "$(printf '%-30s %2d of %2d picked' "${cats[i]}" "$n" "$total")")
+        done
+        items+=(o "$(printf '%-30s %s' "Other packages (type names)" "${EXTRA_PKGS:-none}")")
+        choice=$(DLG --stdout --title "Additional packages" --ok-label "Open" --cancel-label "Done" --menu \
+"Pick a category. Graphics drivers are pre-ticked for the GPUs found here.
+$(extra_summary) selected in total." 20 76 10 "${items[@]}") || return 0
+        if [[ $choice == o ]]; then
+            x=$(input "Other packages" "More packages (space separated, any enabled repo - from the network if not on the ISO):" "$EXTRA_PKGS") || continue
+            if valid_pkg_list "$x"; then EXTRA_PKGS=$x
+            else msgbox "Invalid package name. Allowed: letters, digits and @ . _ + - (no leading dash)."; fi
+        else
+            cfg_extra_category "${cats[choice - 1]}"
+        fi
+    done
 }
 
 cfg_timezone() {

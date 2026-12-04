@@ -50,28 +50,33 @@ BA_DRIVER_CHOICES=(
     "mesa,vulkan-intel,intel-media-driver,lib32-mesa,lib32-vulkan-intel,vulkan-icd-loader,lib32-vulkan-icd-loader|Intel graphics (Mesa, Vulkan, VA-API)"
     "nvidia-open-dkms,nvidia-utils,lib32-nvidia-utils,nvidia-settings,egl-wayland|NVIDIA graphics (open kernel modules, Turing+)"
 )
+# "pkg[,pkg...]|description|category" - the installer shows one checklist per category
 BA_EXTRA_CHOICES=(
-    "firefox|Firefox web browser"
-    "chromium|Chromium web browser"
-    "thunderbird|Thunderbird mail"
-    "gimp|GIMP image editor"
-    "inkscape|Inkscape vector graphics"
-    "krita|Krita painting"
-    "mpv|mpv video player"
-    "vlc,vlc-plugins-all|VLC media player"
-    "audacity|Audacity audio editor"
-    "discord|Discord"
-    "telegram-desktop|Telegram"
-    "keepassxc|KeePassXC password manager"
-    "qbittorrent|qBittorrent"
-    "btop,htop,nvtop|System monitors (btop, htop, nvtop)"
-    "gparted|GParted partition editor"
-    "flatpak|Flatpak"
-    "distrobox,podman|Distrobox + podman"
-    "wine,winetricks|Wine"
-    "p7zip,unrar,unzip,zip|Archive tools"
-    "openssh|OpenSSH client/server"
+    "firefox|Firefox web browser|Internet"
+    "chromium|Chromium web browser|Internet"
+    "thunderbird|Thunderbird mail|Internet"
+    "discord|Discord|Internet"
+    "telegram-desktop|Telegram|Internet"
+    "qbittorrent|qBittorrent|Internet"
+    "mpv|mpv video player|Multimedia"
+    "vlc,vlc-plugins-all|VLC media player|Multimedia"
+    "audacity|Audacity audio editor|Multimedia"
+    "gimp|GIMP image editor|Graphics"
+    "inkscape|Inkscape vector graphics|Graphics"
+    "krita|Krita painting|Graphics"
+    "btop,htop,nvtop|System monitors (btop, htop, nvtop)|System tools"
+    "gparted|GParted partition editor|System tools"
+    "p7zip,unrar,unzip,zip|Archive tools|System tools"
+    "keepassxc|KeePassXC password manager|System tools"
+    "openssh|OpenSSH client/server|System tools"
+    "flatpak|Flatpak|Containers & compatibility"
+    "distrobox,podman|Distrobox + podman|Containers & compatibility"
+    "wine,winetricks|Wine|Containers & compatibility"
 )
+
+# description / category of a catalogue entry (drivers have no category field: "Graphics drivers")
+ba_choice_desc() { local r=${1#*|}; echo "${r%%|*}"; }
+ba_choice_cat()  { local r=${1#*|}; [[ $r == *"|"* ]] && echo "${r#*|}" || echo "Graphics drivers"; }
 
 # all packages of the catalogues above
 ba_choice_pkgs() { local e; for e in "$@"; do tr ',' '\n' <<<"${e%%|*}"; done; }
