@@ -72,6 +72,11 @@ BA_EXTRA_CHOICES=(
     "flatpak|Flatpak|Containers & compatibility"
     "distrobox,podman|Distrobox + podman|Containers & compatibility"
     "wine,winetricks|Wine|Containers & compatibility"
+    "aircrack-ng|aircrack-ng (Wi-Fi auditing suite)|blackcat"
+    "hashcat|hashcat (GPU password recovery)|blackcat"
+    "hcxdumptool|hcxdumptool (capture Wi-Fi handshakes / PMKID)|blackcat"
+    "hcxtools|hcxtools (convert captures for hashcat)|blackcat"
+    "crunch|crunch (wordlist generator)|blackcat"
 )
 
 # description / category of a catalogue entry (drivers have no category field: "Graphics drivers")
@@ -85,7 +90,7 @@ ba_choice_pkgs() { local e; for e in "$@"; do tr ',' '\n' <<<"${e%%|*}"; done; }
 BA_REPO_KEYRING_PKGS=(chaotic-keyring chaotic-mirrorlist blackarch-keyring blackarch-mirrorlist revolt-keyring)
 BA_REPO_PKGS=(paru)   # chaotic-aur
 
-# Optional graphical stack (revolt-install: "Install graphical stuff (EXPERIMENTAL)").
+# Optional graphical stack (revolt-install: "Graphical stuff", on by default).
 # sddm-slice is a Qt6 theme: needs qt6-5compat (Qt5Compat.GraphicalEffects) + qt6-virtualkeyboard.
 BA_GUI_PKGS=(
     sddm sddm-dinit qt6-5compat qt6-virtualkeyboard ttf-roboto xorg-server

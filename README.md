@@ -94,10 +94,10 @@ GRUB on the installed system: `GRUB_TIMEOUT=-1` (menu waits for a choice), `GRUB
 (`pipewire`, `pipewire-pulse`, `wireplumber`) are enabled via `~/.config/dinit.d/boot.d/` for the created user
 and for `/etc/skel` (new users); in the live session through the live skel. Requires `dinit-user-spawn`.
 
-## Graphical stack (EXPERIMENTAL, off by default)
+## Graphical stack (on by default)
 
-revolt-install menu: "Install graphical stuff (EXPERIMENTAL)" - default **No**. With No nothing changes
-(the live ISO and the default install stay console-only).
+revolt-install menu: "Graphical stuff" - default **Yes**. With No the installed system stays console-only
+(the live ISO is always console-only).
 
 With **Yes**, additionally:
 - `sddm` + `sddm-dinit` (service enabled; never started in the live ISO), theme **sddm-slice**
@@ -186,7 +186,8 @@ blackarch keyrings/mirrorlists from the ISO, paru) -> graphical stack -> ii pack
 - **Kernels:** linux, linux-lts, linux-zen, linux-hardened (+ headers) - all on the ISO. The checklist marks each one
   `[ISO]` or `[online]` (e.g. with `REVOLT_KERNELS=linux`).
 - **Additional packages:** the catalogue grouped in categories - Graphics drivers (pre-ticked for the GPUs found in
-  `/sys/bus/pci`), Internet, Multimedia, Graphics, System tools, Containers & compatibility - one checklist per category,
+  `/sys/bus/pci`), Internet, Multimedia, Graphics, System tools, Containers & compatibility, blackcat (aircrack-ng, hashcat, hcxdumptool, hcxtools,
+  crunch) - one checklist per category, each with an `ALL` entry (ticks everything in it; unticking ALL clears it),
   each entry marked `[ISO]` / `[online]`, plus "Other packages" to type any name.
 - What is on the ISO is installed before the final update; what is not is installed **from the network after it**
   ("Packages from the network" phase), so nothing mixes old and new versions. If one package fails, the others are
@@ -203,7 +204,8 @@ password. The user created by the installer is a member; add others with `sudo g
 
 ## Encryption, swap, firewall (installer options)
 
-- **Encryption** (`Encryption`, default off): the root partition becomes LUKS2, btrfs with the same subvolumes inside;
+- **Encryption** (`Encryption`, default **on**; `>> Install` refuses until the passphrase is set there, or
+  "No encryption" is chosen): the root partition becomes LUKS2, btrfs with the same subvolumes inside;
   snapshots and booting them from GRUB work as before. GRUB asks for the passphrase (US keyboard layout at that prompt),
   then the initramfs opens the partition with a key file stored inside the encrypted root (`/crypto_keyfile.bin`, mode
   000, initramfs images 600) - one passphrase per boot. PBKDF2 / SHA-512 with a fixed 400k iterations and 512-byte

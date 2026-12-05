@@ -36,10 +36,10 @@ TZ_V="UTC"; LOCALE_V="en_US.UTF-8"; KEYMAP_V="us"
 EXTRA_PKGS=""      # typed in by the user (any repo, from the network if not on the ISO)
 SKIP_PKGS=" "      # offline: additional packages the user chose to leave out (not on the ISO)
 EXTRA_SEL=()       # picked from the catalogue (packages.sh: BA_DRIVER_CHOICES / BA_EXTRA_CHOICES), as "d<n>" / "a<n>"
-GUI=0      # "Install graphical stuff (EXPERIMENTAL)", default No
+GUI=1      # "Graphical stuff", default Yes
 NET=0      # internet reachable (checked at start, re-checked from the menu)
 UPGRADE=1  # with network: update to the newest packages at the end of the installation
-LUKS=0; LUKS_PW=""     # "Encryption": LUKS2 under the btrfs root (default off)
+LUKS=1; LUKS_PW=""     # "Encryption": LUKS2 under the btrfs root (default on; the passphrase must be set before Install)
 SWAP_MODE=zram         # "Swap": zram (default) | file (swapfile in its own @swap subvolume) | none
 SWAP_GB=""             # swapfile size, GiB (default: RAM size, at most 16)
 FIREWALL=1             # "Firewall": nftables, incoming blocked (default on)
@@ -265,18 +265,25 @@ choice_picked() { [[ " ${EXTRA_SEL[*]} " == *" $1 "* ]]; }
 
 # one checklist for one category; replaces that category's picks in EXTRA_SEL
 cfg_extra_category() {
-    local cat=$1 k e items=() sel keep=() pk
+    local cat=$1 k e items=() keys=() sel keep=() pk all_was=1 n
     while read -r k; do
         e=$(choice_entry "$k"); [[ $(ba_choice_cat "$e") == "$cat" ]] || continue
+        keys+=("$k"); choice_picked "$k" || all_was=0
         mapfile -t pk < <(ba_choice_pkgs "$e")
         items+=("$k" "$(printf '%-46s %s' "$(ba_choice_desc "$e")" "$(src_tag "${pk[@]}")")" "$(choice_picked "$k" && echo on || echo off)")
     done < <(choice_keys)
-    local n=$((${#items[@]} / 3))
-    sel=$(DLG --stdout --title "$cat" --checklist "SPACE toggles, ENTER returns to the categories.\n[ISO] = on this ISO, [online] = downloaded during the installation." \
-        $((n + 9)) 86 "$n" "${items[@]}") || return 0
+    n=${#keys[@]}
+    sel=$(DLG --stdout --title "$cat" --checklist "SPACE toggles, ENTER returns to the categories. ALL = every entry of this category.\n[ISO] = on this ISO, [online] = downloaded during the installation." \
+        $((n + 10)) 86 $((n + 1)) ALL "$(printf '%-46s' "** ALL - select everything here **")" "$( ((all_was)) && echo on || echo off)" \
+        "${items[@]}") || return 0
+    sel=" ${sel//\"/} "
+    if [[ $sel == *" ALL "* && $all_was == 0 ]]; then sel=" ${keys[*]} "          # ALL ticked now: everything
+    elif [[ $sel != *" ALL "* && $all_was == 1 && $sel == *" ${keys[*]} "* ]]; then sel=" "  # ALL unticked: nothing
+    fi
+    sel=${sel// ALL / }
     for k in "${EXTRA_SEL[@]}"; do [[ $(ba_choice_cat "$(choice_entry "$k")") == "$cat" ]] || keep+=("$k"); done
     # shellcheck disable=SC2206
-    EXTRA_SEL=("${keep[@]}" ${sel//\"/})
+    EXTRA_SEL=("${keep[@]}" $sel)
 }
 
 cfg_extra() {
@@ -358,13 +365,13 @@ cfg_user() {
 status() { [[ -n $1 ]] && echo "$1" || echo "(not set)"; }
 
 cfg_gui() {
-    if DLG --title "Graphical stuff (EXPERIMENTAL)" --defaultno --yesno \
+    if DLG --title "Graphical stuff" --yesno \
 "Install the graphical stack?\n
   - SDDM (theme: sddm-slice), enabled at boot
   - Hyprland + illogical-impulse (end-4) + end4-pC
   - your hypr config on top of it
   - kitty, dolphin, brave, Hyprland plugins (all from the ISO)\n
-This is experimental. Choose No for the plain console system." 17 66; then
+Choose No for the plain console system." 17 66; then
         GUI=1
     else
         GUI=0
@@ -372,13 +379,21 @@ This is experimental. Choose No for the plain console system." 17 66; then
 }
 
 cfg_luks() {
-    if ! yesno "Encrypt the root partition with LUKS2?\n\n- btrfs, snapshots and booting snapshots from GRUB work as before (inside the encryption)\n- GRUB asks for the passphrase at boot (US keyboard layout there, takes a few seconds)\n- the system then unlocks itself with a key file inside the encrypted root: ONE passphrase per boot\n- the ESP (/boot/efi) stays unencrypted, it only holds GRUB itself\n\nForget the passphrase = lose the data." "Encryption"; then
-        LUKS=0; LUKS_PW=""; return
-    fi
-    local p
+    local c p
+    c=$(DLG --stdout --title "Encryption" --default-item "$( ((LUKS)) && echo y || echo n)" --menu \
+"Encrypt the root partition with LUKS2 (recommended)?\n
+- btrfs, snapshots and booting snapshots from GRUB work as before (inside the encryption)
+- GRUB asks for the passphrase at boot (US keyboard layout there, takes a few seconds)
+- the system then unlocks itself with a key file inside the encrypted root: ONE passphrase per boot
+- the ESP (/boot/efi) stays unencrypted, it only holds GRUB itself\n
+Forget the passphrase = lose the data." 19 78 2 \
+        y "Encrypt (LUKS2) - set the passphrase" \
+        n "No encryption") || return
+    if [[ $c == n ]]; then LUKS=0; LUKS_PW=""; return; fi
+    LUKS=1
     p=$(password "Encryption passphrase") || return
     ((${#p} >= 8)) || { msgbox "Use at least 8 characters."; return; }
-    LUKS=1; LUKS_PW=$p
+    LUKS_PW=$p
 }
 
 ram_gib() { awk '/^MemTotal:/ { g = int($2 / 1048576 + 0.5); print (g < 1 ? 1 : g) }' /proc/meminfo; }
@@ -407,7 +422,7 @@ main_menu() {
         if ((NET)); then net_s=online; elif ((BA_OFFLINE_BASE)); then net_s="offline (install from the ISO)"; else net_s=offline; fi
         if ((!NET)); then upd_s="- (offline)"; elif ((UPGRADE)); then upd_s=Yes; else upd_s=No; fi
         local luks_s swap_s fw_s
-        ((LUKS)) && luks_s="LUKS2" || luks_s=No
+        if ((!LUKS)); then luks_s=No; elif [[ -n $LUKS_PW ]]; then luks_s="LUKS2"; else luks_s="LUKS2 - passphrase not set"; fi
         case $SWAP_MODE in zram) swap_s="zram (in RAM)" ;; file) swap_s="swapfile ${SWAP_GB:-?} GiB" ;; *) swap_s=none ;; esac
         ((FIREWALL)) && fw_s="On (incoming blocked)" || fw_s=Off
         choice=$(DLG --stdout --title "Revolt" --cancel-label "Abort" --menu \
@@ -420,7 +435,7 @@ main_menu() {
             6 "Timezone              [$TZ_V]" \
             7 "Locale / keymap       [$LOCALE_V / $KEYMAP_V]" \
             8 "Additional packages   [$(extra_summary)]" \
-            9 "Install graphical stuff (EXPERIMENTAL)  [$gui_s]" \
+            9 "Graphical stuff       [$gui_s]" \
             e "Encryption            [$luks_s]" \
             w "Swap                  [$swap_s]" \
             f "Firewall              [$fw_s]" \
@@ -455,6 +470,10 @@ validate() {
     [[ -n $ROOT_PW ]]   || miss+=("root password")
     [[ -n $USER_NAME ]] || miss+=("user account")
     if ((${#miss[@]})); then msgbox "Still missing: ${miss[*]}"; return 1; fi
+    if ((LUKS)) && [[ -z $LUKS_PW ]]; then
+        msgbox "Encryption (LUKS2) is on, but no passphrase is set.\n\nConfigure LUKS first: Encryption -> set the passphrase\n(or choose \"No encryption\" there)."
+        return 1
+    fi
     if ((!NET)); then   # offline: what is not on the ISO needs the network - or is left out
         ((BA_OFFLINE_BASE)) || { msgbox "No network and no complete offline repo on this ISO.\nConfigure the network first."; return 1; }
         if ((GUI && !BA_OFFLINE_GUI)); then
@@ -478,7 +497,7 @@ validate() {
         fi
     fi
     local summary="Disk:     $DISK ($PART_MODE)\nHostname: $HOSTNAME_V\nKernels:  ${KERNELS[*]}\nUser:     $USER_NAME\nTimezone: $TZ_V\nLocale:   $LOCALE_V / $KEYMAP_V"
-    ((GUI)) && summary+="\nGraphical: Yes (EXPERIMENTAL: SDDM, Hyprland, illogical-impulse, end4-pC, kitty, dolphin, brave)"
+    ((GUI)) && summary+="\nGraphical: Yes (SDDM, Hyprland, illogical-impulse, end4-pC, kitty, dolphin, brave)"
     summary+="\nEncrypt:  $( ((LUKS)) && echo 'LUKS2 (root partition)' || echo no)"
     summary+="\nSwap:     $(case $SWAP_MODE in zram) echo zram ;; file) echo "swapfile ${SWAP_GB} GiB" ;; *) echo none ;; esac)"
     summary+="\nFirewall: $( ((FIREWALL)) && echo 'on (incoming blocked)' || echo off)"
@@ -985,7 +1004,7 @@ phase_online() {
     return 0
 }
 
-gui_dark_theme() { # EXPERIMENTAL GUI only: dark theme for GTK, Qt6 and KDE apps
+gui_dark_theme() { # GUI only: dark theme for GTK, Qt6 and KDE apps
     local u=$1 home
     # system-wide: Qt platform theme + dark GTK (login sessions source /etc/profile.d; /etc/environment via PAM)
     mkdir -p "$MNT/etc/profile.d"
@@ -1041,7 +1060,7 @@ EOF
     info "dark theme configured (GTK, Qt6/KDE via plasma-integration)"
 }
 
-gui_cursor_theme() { # EXPERIMENTAL GUI only: Bibata-Modern-Classic for Wayland, X11 and XWayland
+gui_cursor_theme() { # GUI only: Bibata-Modern-Classic for Wayland, X11 and XWayland
     local u=$1 home theme=Bibata-Modern-Classic size=24 f=$SHARE/cursors/Bibata-Modern-Classic.tar.xz
     if [[ ! -f $f ]]; then warn "cursor theme is missing from this ISO - skipped"; return 0; fi
     mkdir -p "$MNT/usr/share/icons"
@@ -1109,9 +1128,9 @@ gui_check_fonts() { # $1 = user
     done < <(ach jq -r '[paths(type == "string") as $p | select($p | map(tostring) | join(".") | test("font"; "i")) | getpath($p)] | unique[]' "$rel" 2>/dev/null)
 }
 
-phase_gui() { # EXPERIMENTAL: only runs when GUI=1; with GUI=0 the install is unchanged
+phase_gui() { # only runs when GUI=1; with GUI=0 the install is unchanged
     ((GUI)) || return 0
-    msg "Installing graphical stack (EXPERIMENTAL)"
+    msg "Installing graphical stack"
     local u=$USER_NAME
 
     # sddm, hyprland, kitty, dolphin, brave + deps: from the ISO's repo (+ network for what it lacks)
@@ -1170,7 +1189,7 @@ EOF
     for s in bluetoothd ydotool; do enable_svc "$s"; done
 }
 
-phase_ii_deps() { # EXPERIMENTAL: ii's packages - built for this ISO by build-iso (quickshell, microtex, AUR deps)
+phase_ii_deps() { # ii's packages - built for this ISO by build-iso (quickshell, microtex, AUR deps)
     ((GUI)) || return 0
     [[ -f $SHARE/dots-hyprland.tar.xz ]] || return 0
     ((${#BA_II_PKGS[@]})) || return 0
@@ -1274,7 +1293,7 @@ hyprpm_restore() {
     return 0
 }
 
-phase_hyprpm() { # EXPERIMENTAL, graphical option only (after the final update)
+phase_hyprpm() { # graphical option only (after the final update)
     ((GUI)) || return 0
     local u=$USER_NAME rc mode="" now
     install -Dm755 "$SHARE/revolt-hyprpm-setup" "$MNT/usr/local/bin/revolt-hyprpm-setup"
@@ -1314,7 +1333,7 @@ phase_hyprpm() { # EXPERIMENTAL, graphical option only (after the final update)
     return 0
 }
 
-phase_ii() { # EXPERIMENTAL, graphical option only (runs AFTER the full upgrade)
+phase_ii() { # graphical option only (runs AFTER the full upgrade)
     ((GUI)) || return 0
     local u=$USER_NAME h=$MNT/home/$USER_NAME rc
     if [[ ! -f $SHARE/dots-hyprland.tar.xz ]]; then
