@@ -15,7 +15,7 @@ Artix (dinit) based distro: btrfs + snapper + grub-btrfs, repos artix / arch / c
 What `build-iso` does, in order (each phase shows a `[####....] n/7` header):
 
 1. **Sources** - dots (`nazwasadfh/dots`, branch head), oh-my-zsh, sddm-slice, dots-hyprland, end4-pC (pinned commits),
-   Bibata cursor and two Google fonts (pinned, sha256-checked).
+   two Google fonts (pinned, sha256-checked).
 2. **Keyrings** - one isolated build keyring (the host keyring is never touched): artix + archlinux, **chaotic-aur** and
    **blackarch** (each from its keyring *package*, whose signature is checked against the known signer fingerprints), and a
    **Revolt signing key** created once on the build machine (`/var/cache/revolt-os-build/signing`, root only).
@@ -124,10 +124,11 @@ Image formats for thumbnails: `libheif`, `libavif`, `kimageformats`.
 
 ### Cursor (GUI option only)
 
-Bibata-Modern-Classic (regular, size 24) for Wayland, X11 and XWayland. It is AUR-only, so build-iso bundles the upstream
-release tarball into the ISO (cached in /var/cache/revolt-os-build/bibata) and revolt-install unpacks it to
-`/usr/share/icons`. Set via `XCURSOR_THEME`/`XCURSOR_SIZE` (`/etc/profile.d/revolt-cursor.sh`, `/etc/environment`),
-`/usr/share/icons/default/index.theme` (X11 fallback), GTK `settings.ini` and a dconf default.
+The installer does not install a cursor theme itself: illogical-impulse's own packages bring Bibata-Modern-Classic
+(installing it twice ended in pacman's "exists in filesystem" error). It still **sets** it everywhere (size 24), only
+in files no package owns: `XCURSOR_*`/`HYPRCURSOR_*` in `/etc/environment` + `/etc/profile.d/revolt-cursor.sh`,
+`~/.icons/default` and `~/.local/share/icons/default` (X11/XWayland), GTK 3/4 `settings.ini`, dconf `cursor-theme`,
+`kcminputrc` (Qt/KDE), `/etc/sddm.conf.d/10-revolt-cursor.conf` - for the user, `/etc/skel` and root.
 
 
 ## illogical-impulse + end4-pC (GUI option only)
@@ -270,7 +271,7 @@ is collected for the final summary.
 
 ## Pinned sources, BlackArch, ii, GRUB (notes)
 
-- **Pins.** oh-my-zsh, sddm-slice, dots-hyprland, end4-pC are fetched at an exact commit and the Bibata cursor at a tag
+- **Pins.** oh-my-zsh, sddm-slice, dots-hyprland, end4-pC are fetched at an exact commit, the fonts
   verified by sha256 (`PINS` block in `tools/build-iso.in`). `./build-iso --latest` ignores the pins. `tools/update-pins.sh`
   shows newer upstream versions (`--write` applies them; then run `tools/bundle.sh`). Your own dots follow the branch head
   unless `REVOLT_DOTS_REF=<full sha>` is set.

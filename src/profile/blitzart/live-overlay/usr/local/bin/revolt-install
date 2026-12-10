@@ -1052,47 +1052,10 @@ EOF
     cat >"$MNT/usr/local/bin/dolphin" <<'EOF'
 #!/bin/sh
 export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
-export XCURSOR_THEME="${XCURSOR_THEME:-Bibata-Modern-Classic}"
-export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 exec /usr/bin/dolphin "$@"
 EOF
     chmod 755 "$MNT/usr/local/bin/dolphin"
     info "dark theme configured (GTK, Qt6/KDE via plasma-integration)"
-}
-
-gui_cursor_theme() { # GUI only: Bibata-Modern-Classic for Wayland, X11 and XWayland
-    local u=$1 home theme=Bibata-Modern-Classic size=24 f=$SHARE/cursors/Bibata-Modern-Classic.tar.xz
-    if [[ ! -f $f ]]; then warn "cursor theme is missing from this ISO - skipped"; return 0; fi
-    mkdir -p "$MNT/usr/share/icons"
-    rm -rf "$MNT/usr/share/icons/$theme"
-    tar -xf "$f" -C "$MNT/usr/share/icons" || { warn "could not unpack the cursor theme"; return 0; }
-    chmod -R a+rX "$MNT/usr/share/icons/$theme"
-
-    # X11 / XWayland default (apps that ignore the environment)
-    mkdir -p "$MNT/usr/share/icons/default"
-    printf '[Icon Theme]\nInherits=%s\n' "$theme" >"$MNT/usr/share/icons/default/index.theme"
-
-    # Wayland compositors + X toolkits + XWayland all read XCURSOR_*
-    cat >"$MNT/etc/profile.d/revolt-cursor.sh" <<EOF
-export XCURSOR_THEME=$theme
-export XCURSOR_SIZE=$size
-EOF
-    printf 'XCURSOR_THEME=%s\nXCURSOR_SIZE=%s\n' "$theme" "$size" >>"$MNT/etc/environment"
-
-    # GTK (settings.ini) + dconf default
-    for home in "$MNT/etc/skel" "$MNT/home/$u"; do
-        for f in "$home/.config/gtk-3.0/settings.ini" "$home/.config/gtk-4.0/settings.ini"; do
-            [[ -f $f ]] && printf 'gtk-cursor-theme-name=%s\ngtk-cursor-theme-size=%s\n' "$theme" "$size" >>"$f"
-        done
-    done
-    mkdir -p "$MNT/etc/dconf/db/local.d"
-    cat >"$MNT/etc/dconf/db/local.d/01-revolt-cursor" <<EOF
-[org/gnome/desktop/interface]
-cursor-theme='$theme'
-cursor-size=$size
-EOF
-    ach dconf update 2>/dev/null || warn "dconf update failed"
-    info "cursor theme: $theme ($size)"
 }
 
 # Google Sans Flex + Patrick Hand (config.json of illogical-impulse), bundled in the ISO by build-iso (OFL)
@@ -1126,6 +1089,37 @@ gui_check_fonts() { # $1 = user
             warn "font '$fam' (config.json) is not installed - fontconfig falls back to: ${match:-?}"
         fi
     done < <(ach jq -r '[paths(type == "string") as $p | select($p | map(tostring) | join(".") | test("font"; "i")) | getpath($p)] | unique[]' "$rel" 2>/dev/null)
+}
+
+# Cursor: Bibata-Modern-Classic is INSTALLED by illogical-impulse's own packages (installing it here too ended in
+# pacman's "exists in filesystem"), the installer only SETS it everywhere - in files no package owns:
+# env (sessions via PAM + login shells), XCursor default (~/.icons/default), GTK 3/4, dconf (GTK4/portal), KDE/Qt, SDDM.
+REVOLT_CURSOR=Bibata-Modern-Classic REVOLT_CURSOR_SIZE=24
+gui_cursor() {
+    local u=$1 home c=$REVOLT_CURSOR z=$REVOLT_CURSOR_SIZE f
+    touch "$MNT/etc/environment"; sed -i '/^\(X\|HYPR\)CURSOR_\(THEME\|SIZE\)=/d' "$MNT/etc/environment"
+    printf 'XCURSOR_THEME=%s\nXCURSOR_SIZE=%s\nHYPRCURSOR_THEME=%s\nHYPRCURSOR_SIZE=%s\n' "$c" "$z" "$c" "$z" >>"$MNT/etc/environment"
+    mkdir -p "$MNT/etc/profile.d"
+    printf 'export XCURSOR_THEME=%s XCURSOR_SIZE=%s HYPRCURSOR_THEME=%s HYPRCURSOR_SIZE=%s\n' "$c" "$z" "$c" "$z" \
+        >"$MNT/etc/profile.d/revolt-cursor.sh"
+    mkdir -p "$MNT/etc/dconf/db/local.d"
+    printf "[org/gnome/desktop/interface]\ncursor-theme='%s'\ncursor-size=%s\n" "$c" "$z" >"$MNT/etc/dconf/db/local.d/01-revolt-cursor"
+    ach dconf update 2>/dev/null || true
+    mkdir -p "$MNT/etc/sddm.conf.d"
+    printf '[Theme]\nCursorTheme=%s\nCursorSize=%s\n' "$c" "$z" >"$MNT/etc/sddm.conf.d/10-revolt-cursor.conf"
+    for home in "$MNT/etc/skel" "$MNT/home/$u" "$MNT/root"; do
+        for f in "$home/.icons/default/index.theme" "$home/.local/share/icons/default/index.theme"; do
+            install -Dm644 /dev/stdin "$f" <<<"$(printf '[Icon Theme]\nName=Default\nInherits=%s' "$c")"
+        done
+        for f in "$home/.config/gtk-3.0/settings.ini" "$home/.config/gtk-4.0/settings.ini"; do
+            [[ -f $f ]] || printf '[Settings]\n' | install -Dm644 /dev/stdin "$f"
+            sed -i '/^gtk-cursor-theme-\(name\|size\)=/d' "$f"
+            printf 'gtk-cursor-theme-name=%s\ngtk-cursor-theme-size=%s\n' "$c" "$z" >>"$f"
+        done
+        f=$home/.config/kcminputrc   # (left alone if the dots bring their own)
+        [[ -e $f ]] || printf '[Mouse]\ncursorTheme=%s\ncursorSize=%s\n' "$c" "$z" | install -Dm644 /dev/stdin "$f"
+    done
+    info "cursor: $c (size $z) set for the session, X11/XWayland, GTK, Qt/KDE and SDDM"
 }
 
 phase_gui() { # only runs when GUI=1; with GUI=0 the install is unchanged
@@ -1162,7 +1156,7 @@ phase_gui() { # only runs when GUI=1; with GUI=0 the install is unchanged
     enable_svc sddm
 
     gui_dark_theme "$u"
-    gui_cursor_theme "$u"
+    gui_cursor "$u"
     gui_fonts
 
     ach chown -R "$u:$u" "/home/$u"
@@ -1195,6 +1189,7 @@ phase_ii_deps() { # ii's packages - built for this ISO by build-iso (quickshell,
     ((${#BA_II_PKGS[@]})) || return 0
     msg "Installing illogical-impulse's packages ($( ((BA_II_BUILT)) && echo 'prebuilt, from the ISO' || echo 'dependencies only'))"
     tpac_each "${BA_II_PKGS[@]}" || warn "some illogical-impulse packages are missing - ii may not work completely"
+    [[ -d $MNT/usr/share/icons/$REVOLT_CURSOR ]] || warn "cursor theme $REVOLT_CURSOR is not installed (ii's packages) - the default cursor is used until it is"
 }
 
 # ~/.local/state/quickshell/.venv: offline from the Python 3.12 + wheels build-iso made from the SAME requirements.txt,
