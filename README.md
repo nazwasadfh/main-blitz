@@ -14,7 +14,7 @@ Artix (dinit) based distro: btrfs + snapper + grub-btrfs, repos artix / arch / c
 
 What `build-iso` does, in order (each phase shows a `[####....] n/7` header):
 
-1. **Sources** - dots (`nazwasadfh/dots`, branch head), oh-my-zsh, sddm-slice, dots-hyprland, end4-pC (pinned commits),
+1. **Sources** - dots (`nazwasadfh/dots`, branch head), oh-my-zsh, sddm-slice, dots-hyprland, end4-pC, wall-hunt (pinned commits),
    two Google fonts (pinned, sha256-checked).
 2. **Keyrings** - one isolated build keyring (the host keyring is never touched): artix + archlinux, **chaotic-aur** and
    **blackarch** (each from its keyring *package*, whose signature is checked against the known signer fingerprints), and a
@@ -130,6 +130,45 @@ in files no package owns: `XCURSOR_*`/`HYPRCURSOR_*` in `/etc/environment` + `/e
 `~/.icons/default` and `~/.local/share/icons/default` (X11/XWayland), GTK 3/4 `settings.ini`, dconf `cursor-theme`,
 `kcminputrc` (Qt/KDE), `/etc/sddm.conf.d/10-revolt-cursor.conf` - for the user, `/etc/skel` and root.
 
+
+## Live wallpapers: wall-hunt + `revolt wpapermgr` (GUI option only)
+
+[wall-hunt](https://github.com/nazwasadfh/wall-hunt) draws procedural, interactive wallpapers (`.lwall` scenes:
+an engraved eye that follows the cursor, blinks, reacts to clicks) on the GPU, at ~2% of one core, paused when hidden.
+**The default wallpaper is the `eye-of-yhwh` scene.**
+
+- **build-iso** builds the `wall-hunt` package from `PIN_WALLHUNT` in the build chroot (`src/data/wall-hunt/PKGBUILD.in`):
+  `/usr/bin/wall-hunt`, `/usr/bin/wall-hunt-palette`, the scenes, one rendered frame per scene and
+  `revolt-end4pc.patch` in `/usr/share/wall-hunt`. It goes into the offline repo with ii's packages.
+- **revolt-end4pc.patch** is wall-hunt's `quickshell-ii.patch` adapted to end4-pC (the shell the dots run):
+  without its kitty fix (end4-pC has its own), a new hunk for end4-pC's thumbnail generator, and `wall-hunt` found in
+  `PATH` (`/usr/bin`) instead of only `~/.local/bin`. Checked against end4-pC at `PIN_E4` and its current head.
+  With it, the shell treats `.lwall` like a video wallpaper: picker (SUPER+W, scenes listed first, rendered thumbnails),
+  transparent background, Material You colours from a frame of the scene, lock screen / sidebar thumbnails, the pause
+  button and pause-on-battery (mpv-style IPC), and the restore script at login.
+- **The installer** runs `revolt wpapermgr integrate --install` as the new user: scenes to
+  `~/.local/revolt-os/wallpapers-live`, the patch into `~/.config/quickshell/end4-pC` (and `ii` if it fits),
+  `eye-of-yhwh` + its frame in `config.json`, and `~/.config/hypr/custom/scripts/__restore_video_wallpaper.sh`
+  (the dots' `execs.lua` runs it). The first Hyprland login applies the scene once through the shell's
+  `switchwall.sh`, so the desktop colours come from it. Without wall-hunt (ISO built with `--no-prebuild`):
+  `~/Photos/wall.jpg` from the dots.
+
+`revolt wpapermgr` (also `revolt wallpaper`, `revolt wp`; run as your user):
+
+    revolt wp                      # status: current wallpaper, scene running/paused, integration, palette
+    revolt wp list                 # scenes + images of the picker folder (* = current)
+    revolt wp set eye-of-revolt    # a scene name, or any image / video / .lwall file
+    revolt wp default              # back to eye-of-yhwh
+    revolt wp random [scene|image]
+    revolt wp pause | resume | toggle | stop | start
+    revolt wp palette gruvbox      # whole-desktop palette (wall-hunt-palette: list, '#e0455a', wallpaper ...)
+    revolt wp preview eye-of-yhwh  # the scene in a window, reloads on save
+    revolt wp add my.toml pic.jpg  # .toml is packed, .lwall -> scenes, images/videos -> ~/Obrazy/Wallpapers
+    revolt wp integrate [--undo]   # after updating end4-pC: scenes + patch again (--undo removes the patch)
+
+Changing the wallpaper always goes through the shell's own `switchwall.sh`, so colours, lock screen and the picker
+stay in sync. Tested here: package build steps, `integrate` (patch, scenes, default, idempotent, `--undo`), `list`,
+`add`, rendering without a GPU. Not tested: the live session itself (Hyprland, the picker, IPC pause).
 
 ## illogical-impulse + end4-pC (GUI option only)
 

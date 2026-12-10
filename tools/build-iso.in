@@ -29,6 +29,9 @@ readonly E4_DIR="/tmp/revolt-end4-pc"
 # LazyVim starter: the dots' install.sh puts it in ~/.config/nvim
 readonly LAZYVIM_URL="https://github.com/LazyVim/starter"
 readonly LAZYVIM_DIR="/tmp/revolt-lazyvim"
+# wall-hunt: the live wallpapers (packaged as `wall-hunt`; the default wallpaper is its eye-of-yhwh scene)
+readonly WH_URL="https://github.com/nazwasadfh/wall-hunt"
+readonly WH_DIR="/tmp/revolt-wall-hunt"
 readonly CHAOTIC_KEY="3056513887B78AEB"
 # blackarch keyring signers: KEYRING_SIGNERS of https://blackarch.org/strap.sh ("keep in sync with blackarch-trusted")
 readonly BLACKARCH_SIGNERS=(8F9A9793CB8591147C2EC70566E0CDBD1E01F333 A0917C4147A37007CB54C1CFD295AA940EFDDF62
@@ -48,6 +51,7 @@ PIN_SDDM="98996b49e0d5657f94cc0cfb71480da76c83b008"
 PIN_II="21733c3ca7f4edc20faafedea844dc96002c6f7f"
 PIN_E4="a28f6f7035e785fc61eee6cc004f8508779a9776"
 PIN_LAZYVIM="803bc181d7c0d6d5eeba9274d9be49b287294d99"
+PIN_WALLHUNT="0d28e230dbe1c86c05ea4953b4dc14a06dd5218d"   # src/data/wall-hunt/revolt-end4pc.patch is made for it
 PIN_GFONTS="5026800714d07231937d92eb4cceabf06e05d74e"   # github.com/google/fonts (OFL fonts: Patrick Hand, Google Sans Flex)
 PIN_GF_PATRICK_SHA256="0f173b3e6cb6d1af25babf7f0057c5ac4ee11f9992b0469bb817e967ef4ad0fc"
 PIN_GF_PATRICK_OFL_SHA256="377f4f9c19e935228552478eb68cc2ed82910988a60ba60e2ac73b09f32d02d1"
@@ -597,7 +601,7 @@ aur_fetch() {
 }
 
 declare -A BR_BUILT=()   # recipe dir -> 1 (this run)
-BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=()
+BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); WH_BUILT=0
 
 # build_recipe <chroot dir> [depth]: build the AUR dependencies it needs first (recursively), then the recipe.
 # Skipped when the recipe (and, for AUR, its git head) did not change since the last successful build.
@@ -728,12 +732,28 @@ build_hyprpm() {
     info "hyprpm plugins built for Hyprland $hv ($layout)"
 }
 
+# wall-hunt (Rust): a pacman package from the pinned commit, with Revolt's quickshell patch inside
+build_wall_hunt() {
+    local d=$BUILD_ROOT/build/src/wall-hunt ver
+    msg "Building wall-hunt (live wallpapers)"
+    rm -rf "$d"; install -d -o "$(br id -u builder)" "$d"
+    git -C "$WH_DIR" archive --format=tar --prefix=wall-hunt/ HEAD >"$d/wall-hunt.tar" || { warn "cannot pack wall-hunt"; return 1; }
+    cp "$STAGE/data/wall-hunt/revolt-end4pc.patch" "$d/"
+    ver="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$WH_DIR/Cargo.toml" | head -1).r$(git -C "$WH_DIR" log -1 --format=%cd --date=format:%Y%m%d).g$(git -C "$WH_DIR" rev-parse --short=7 HEAD)"
+    sed -e "s|@PKGVER@|${ver//-/_}|" -e "s|@COMMIT@|$(git -C "$WH_DIR" rev-parse HEAD)|" "$STAGE/data/wall-hunt/PKGBUILD.in" >"$d/PKGBUILD"
+    chown -R "$(br id -u builder):$(br id -g builder)" "$d"
+    build_recipe /build/src/wall-hunt || return 1
+    WH_BUILT=1
+    info "wall-hunt $ver"
+}
+
 prebuild() {
-    BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=()
+    BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); WH_BUILT=0
     rm -f "$PREBUILT"/*.info
     buildroot_prepare
     build_keyring_pkg
     build_ii_packages
+    build_wall_hunt || BR_FAILED+=(wall-hunt)
     build_python  || BR_FAILED+=(python)
     build_hyprpm  || BR_FAILED+=(hyprpm-plugins)
     buildroot_umount
@@ -746,6 +766,7 @@ write_ii_packages() {
         echo "BA_II_BUILT=${II_BUILT:-0}"
         echo "BA_II_PKGS=("
         for p in "${II_BUILT_NAMES[@]}" "${II_EXTRA_PKGS[@]}"; do echo "    $p"; done
+        ((${WH_BUILT:-0})) && echo "    wall-hunt"
         echo ")"
     } >"$out"
 }
@@ -1098,6 +1119,7 @@ main() {
     git -C "$II_DIR" submodule update --init --recursive --depth 1 -q || warn "dots-hyprland submodules could not be fetched"
     sync_repo "$E4_URL" "$E4_DIR" "end4-pC" "$(pin "$PIN_E4")"
     sync_repo "$LAZYVIM_URL" "$LAZYVIM_DIR" "LazyVim starter" "$(pin "$PIN_LAZYVIM")"
+    sync_repo "$WH_URL" "$WH_DIR" "wall-hunt" "$(pin "$PIN_WALLHUNT")"
 
     ba_step $((++step)) "$steps" "Repositories and keyrings"
     install_artools_conf

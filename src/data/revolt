@@ -1459,6 +1459,295 @@ cmd_fw() {
     return 0
 }
 
+# ======================================================================== wallpapers (revolt wpapermgr)
+# Wallpaper manager for the graphical desktop (illogical-impulse / end4-pC quickshell): live wall-hunt scenes
+# (.lwall, procedural and interactive, drawn on the GPU), images and videos. Changing the wallpaper always goes through
+# the shell's own switchwall.sh, so colours (Material You), lock screen, blur and the picker stay in sync.
+# The wall-hunt package ships the binary, the scenes and the quickshell patch (/usr/share/wall-hunt).
+WP_SYS=${REVOLT_WALLHUNT_DIR:-/usr/share/wall-hunt}
+WP_DEFAULT=eye-of-yhwh
+wp_init() {
+    local cfg=${XDG_CONFIG_HOME:-$HOME/.config}
+    WP_LIVE=$HOME/.local/revolt-os/wallpapers-live
+    WP_CONF=$cfg/illogical-impulse/config.json
+    WP_SCRIPTS=$cfg/hypr/custom/scripts
+    WP_RESTORE=$WP_SCRIPTS/__restore_video_wallpaper.sh
+    WP_THUMBS=$WP_SCRIPTS/mpvpaper_thumbnails
+    WP_FIRST=$HOME/.local/state/revolt-os/wallpaper-first-run
+    WP_RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+    WP_SOCK=$WP_RUN/mpvpaper-wall-hunt.sock
+    WP_LOG=$WP_RUN/revolt-wpapermgr.log
+    WP_QS=()   # quickshell configs with switchwall.sh: end4-pC (the one the dots run) first, then ii
+    local d
+    for d in "$cfg/quickshell/end4-pC" "$cfg/quickshell/ii"; do [[ -f $d/scripts/colors/switchwall.sh ]] && WP_QS+=("$d"); done
+}
+wp_bin()     { command -v wall-hunt 2>/dev/null; }
+wp_patched() { grep -q 'is_live_scene' "$1/scripts/colors/switchwall.sh" 2>/dev/null; }
+wp_switchwall() { # the switchwall.sh to use: a patched config first (only that one knows .lwall)
+    local d
+    for d in "${WP_QS[@]}"; do wp_patched "$d" && { echo "$d/scripts/colors/switchwall.sh"; return 0; }; done
+    ((${#WP_QS[@]})) && { echo "${WP_QS[0]}/scripts/colors/switchwall.sh"; return 0; }
+    return 1
+}
+wp_current() { jq -r '.background.wallpaperPath // ""' "$WP_CONF" 2>/dev/null; }
+wp_kind() {
+    case ${1,,} in
+        *.lwall) echo scene ;;
+        *.mp4|*.webm|*.mkv|*.avi|*.mov) echo video ;;
+        *.jpg|*.jpeg|*.png|*.webp|*.avif|*.jxl|*.bmp|*.gif|*.tif|*.tiff|*.heic) echo image ;;
+        *) echo other ;;
+    esac
+}
+wp_pictures() { # the folder images/videos are added to (the dots' picker folder, else XDG Pictures/Wallpapers)
+    if [[ -d $HOME/Obrazy/Wallpapers ]]; then echo "$HOME/Obrazy/Wallpapers"
+    else echo "$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Wallpapers"; fi
+}
+wp_running() { pgrep -u "$(id -u)" -x wall-hunt >/dev/null 2>&1; }
+wp_ipc() { # json -> reply (mpv-style IPC of the wall-hunt daemon)
+    [[ -S $WP_SOCK ]] || return 1
+    if have python3; then
+        python3 - "$WP_SOCK" "$1" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(sys.argv[1])
+s.sendall((sys.argv[2] + "\n").encode()); print(s.recv(4096).decode().strip())
+PY
+    elif have socat; then printf '%s\n' "$1" | socat -t2 - "UNIX-CONNECT:$WP_SOCK" 2>/dev/null
+    else return 1; fi
+}
+wp_resolve() { # NAME | PATH -> absolute path
+    local a=$1 f
+    if [[ -f $a ]]; then realpath "$a"; return 0; fi
+    for f in "$WP_LIVE/$a" "$WP_LIVE/$a.lwall" "$WP_SYS/scenes/$a.lwall"; do [[ -f $f ]] && { realpath "$f"; return 0; }; done
+    return 1
+}
+wp_set_conf() { # wallpaperPath thumbnailPath
+    [[ -f $WP_CONF ]] || return 1
+    local t; t=$(mktemp)
+    jq --arg w "$1" --arg t "$2" '.background.wallpaperPath = $w | .background.thumbnailPath = $t' "$WP_CONF" >"$t" \
+        && cat "$t" >"$WP_CONF"; rm -f "$t"
+}
+wp_thumb() { # scene -> png frame (rendered; without a usable GPU, e.g. inside the installer: the packaged one)
+    local s=$1 n out; n=$(basename "$s"); out=$WP_THUMBS/$n.png
+    mkdir -p "$WP_THUMBS"
+    if timeout 60 wall-hunt render "$s" "$out" --time 8 --size 1920x1080 >/dev/null 2>&1 && [[ -s $out ]]; then echo "$out"; return 0; fi
+    rm -f "$out"
+    local t
+    for t in "$WP_SYS/thumbnails/${n%.lwall}.png" "$WP_SYS/thumbnails/${n%.lwall}.jpg"; do
+        [[ -f $t ]] && { out=$WP_THUMBS/$n.${t##*.}; cp "$t" "$out"; echo "$out"; return 0; }
+    done
+    return 1
+}
+wp_write_restore() { # what Hyprland runs at login (the dots' execs.lua); switchwall.sh rewrites it on every change
+    mkdir -p "$WP_SCRIPTS"
+    cat >"$WP_RESTORE" <<'SH'
+#!/bin/bash
+# Written by `revolt wpapermgr` - picking a wallpaper in the shell replaces this file.
+exec revolt wpapermgr restore
+SH
+    chmod 755 "$WP_RESTORE"
+}
+
+wp_apply() { # path: through the shell's switchwall.sh (colours, thumbnail, lock screen, restore script)
+    local p=$1 sw
+    sw=$(wp_switchwall) || die "no illogical-impulse / end4-pC config found (~/.config/quickshell/end4-pC)"
+    if [[ $(wp_kind "$p") == scene ]]; then
+        have wall-hunt || die "wall-hunt is not installed (sudo pacman -S wall-hunt)"
+        wp_patched "$(dirname "$(dirname "$(dirname "$sw")")")" || die "the shell does not know live scenes yet - run: revolt wpapermgr integrate"
+    fi
+    [[ -n ${WAYLAND_DISPLAY:-} && -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] \
+        || die "run this inside the Hyprland session (the shell's wallpaper switcher needs it)"
+    info "wallpaper: $p"
+    if ! "$sw" --image "$p" </dev/null >"$WP_LOG" 2>&1; then
+        tail -n 15 "$WP_LOG" >&2; die "switchwall.sh failed (full log: $WP_LOG)"
+    fi
+    ok "set: $(basename "$p")"
+}
+
+wp_integrate() { # [--install] [--undo]
+    local install=0 undo=0 a d f n copied=0 patchf=$WP_SYS/revolt-end4pc.patch
+    for a in "$@"; do case $a in --install) install=1 ;; --undo) undo=1 ;; *) die "unknown option: $a" ;; esac; done
+    if ((undo)); then
+        for d in "${WP_QS[@]}"; do
+            wp_patched "$d" || { info "$(basename "$d"): not integrated"; continue; }
+            patch -d "$d" -p1 -R -s --no-backup-if-mismatch <"$patchf" && ok "$(basename "$d"): integration removed" || warn "$(basename "$d"): could not undo the patch"
+        done
+        return 0
+    fi
+    if ! have wall-hunt || [[ ! -d $WP_SYS/scenes ]]; then
+        warn "wall-hunt is not installed - live wallpapers are not available (sudo pacman -S wall-hunt)"
+        if ((install)); then   # the plain image of the dots as the default instead
+            f=$HOME/Photos/wall.jpg
+            [[ -f $f ]] && wp_set_conf "$f" "$f" && info "default wallpaper: $f"
+            wp_write_restore; mkdir -p "${WP_FIRST%/*}"; : >"$WP_FIRST"
+        fi
+        return 0
+    fi
+    # 1) scenes -> the picker's live folder (new or updated ones; your own scenes stay)
+    mkdir -p "$WP_LIVE"
+    for f in "$WP_SYS"/scenes/*.lwall; do
+        [[ -f $f ]] || continue
+        n=$WP_LIVE/$(basename "$f")
+        cmp -s "$f" "$n" || { cp "$f" "$n"; copied=$((copied + 1)); }
+    done
+    info "scenes: $(find "$WP_LIVE" -maxdepth 1 -name '*.lwall' | wc -l) in $WP_LIVE ($copied new/updated)"
+    # 2) the quickshell patch (.lwall like a video: picker, thumbnails, transparent background, pause, restore)
+    ((${#WP_QS[@]})) || warn "no illogical-impulse / end4-pC config in ~/.config/quickshell - nothing to patch"
+    for d in "${WP_QS[@]}"; do
+        n=$(basename "$d")
+        if wp_patched "$d"; then info "$n: already integrated"; continue; fi
+        if patch -d "$d" -p1 -N --dry-run -s -f <"$patchf" >/dev/null 2>&1; then
+            patch -d "$d" -p1 -N -s -b -f <"$patchf" >/dev/null && ok "$n: integrated (originals kept as *.orig)"
+        else
+            warn "$n: the patch does not fit this version of the config - live scenes are not available there"
+        fi
+    done
+    # 3) first setup (installer): the default scene, shown from the first login
+    if ((install)); then
+        f=$WP_LIVE/$WP_DEFAULT.lwall
+        [[ -f $f ]] || { warn "default scene $WP_DEFAULT is missing"; return 0; }
+        local th; th=$(wp_thumb "$f") || th=""
+        wp_set_conf "$f" "$th" && info "default wallpaper: $WP_DEFAULT (live scene)"
+        wp_write_restore
+        mkdir -p "${WP_FIRST%/*}"; : >"$WP_FIRST"   # the first login applies it through the shell once (colours)
+    fi
+    return 0
+}
+
+wp_restore() { # Hyprland login: start the current wallpaper (first login: apply it through the shell once)
+    local cur; cur=$(wp_current)
+    if [[ -f $WP_FIRST ]]; then
+        local i; for i in $(seq 30); do pgrep -u "$(id -u)" -x 'qs|quickshell' >/dev/null && break; sleep 0.5; done
+        rm -f "$WP_FIRST"
+        # (in a subshell: if the shell's switcher fails, the scene is still started below)
+        [[ -n $cur && -f $cur ]] && ( wp_apply "$cur" ) && return 0
+    fi
+    if [[ $(wp_kind "$cur") == scene && -f $cur ]] && have wall-hunt; then
+        pkill -f -9 mpvpaper 2>/dev/null
+        setsid -f wall-hunt daemon "$cur" --ipc "$WP_SOCK" --accent-from-ii --replace >"$WP_RUN/wall-hunt.log" 2>&1
+    fi
+    return 0
+}
+
+wp_status() {
+    local cur k s
+    cur=$(wp_current)
+    msg "Wallpaper"
+    if [[ -z $cur ]]; then info "none set (no $WP_CONF)"
+    else
+        k=$(wp_kind "$cur")
+        info "current: $(basename "$cur")  ($k$([[ -f $cur ]] || echo ', FILE MISSING'))"
+        if [[ $k == scene ]]; then
+            if wp_running; then
+                s=$(wp_ipc '{"command":["get_property","pause"]}' || true)
+                [[ $s == *'"data":true'* ]] && info "live scene: running, paused" || info "live scene: running"
+            else info "live scene: not running (revolt wpapermgr start)"; fi
+        fi
+    fi
+    if have wall-hunt; then info "wall-hunt: $(pacman -Q wall-hunt 2>/dev/null | cut -d' ' -f2 || echo installed), $(find "$WP_LIVE" -maxdepth 1 -name '*.lwall' 2>/dev/null | wc -l) scene(s)"
+    else info "wall-hunt: not installed"; fi
+    for s in "${WP_QS[@]}"; do info "$(basename "$s"): $(wp_patched "$s" && echo 'live scenes integrated' || echo 'NOT integrated (revolt wpapermgr integrate)')"; done
+    have wall-hunt-palette && [[ -f $WP_CONF ]] && ((${#WP_QS[@]})) && info "palette: $(II_DIR=${WP_QS[0]} wall-hunt-palette 2>/dev/null)"
+    return 0
+}
+
+wp_list() {
+    local cur f mark d n=0
+    cur=$(wp_current)
+    msg "Live scenes ($WP_LIVE)"
+    for f in "$WP_LIVE"/*.lwall; do
+        [[ -f $f ]] || continue
+        mark="  "; [[ $(realpath "$f") == "$(realpath "$cur" 2>/dev/null)" ]] && mark="* "
+        printf '  %s%s\n' "$mark" "$(basename "$f" .lwall)"
+    done
+    d=$(wp_pictures)
+    msg "Images and videos ($d)"
+    while IFS= read -r -d '' f; do
+        [[ $(wp_kind "$f") == other ]] && continue
+        n=$((n + 1)); ((n <= 40)) || continue
+        mark="  "; [[ $f == "$cur" ]] && mark="* "
+        printf '  %s%s\n' "$mark" "$(basename "$f")"
+    done < <(find "$d" -maxdepth 1 -type f -print0 2>/dev/null | sort -z)
+    ((n > 40)) && info "... and $((n - 40)) more"
+    ((n)) || info "(none)"
+    return 0
+}
+
+wp_random() { # [scene|image]
+    local what=${1:-any} d; local -a pool=()
+    d=$(wp_pictures)
+    [[ $what == image ]] || mapfile -t -O 0 pool < <(find "$WP_LIVE" -maxdepth 1 -name '*.lwall' 2>/dev/null)
+    if [[ $what != scene ]]; then
+        local f; while IFS= read -r f; do [[ $(wp_kind "$f") == image ]] && pool+=("$f"); done < <(find "$d" -maxdepth 1 -type f 2>/dev/null)
+    fi
+    ((${#pool[@]})) || die "nothing to pick from"
+    wp_apply "${pool[RANDOM % ${#pool[@]}]}"
+}
+
+wp_add() {
+    local f n d; d=$(wp_pictures)
+    (($#)) || die "which file? revolt wpapermgr add FILE..."
+    for f in "$@"; do
+        [[ -f $f ]] || { warn "not a file: $f"; continue; }
+        n=$(basename "$f")
+        case ${n,,} in
+            *.lwall) mkdir -p "$WP_LIVE"; cp "$f" "$WP_LIVE/$n"; ok "scene added: ${n%.lwall}" ;;
+            *.toml)  have wall-hunt || die "wall-hunt is not installed"; mkdir -p "$WP_LIVE"
+                     wall-hunt pack "$f" "$WP_LIVE/${n%.*}.lwall" >/dev/null && ok "scene packed and added: ${n%.*}" || warn "cannot pack $f" ;;
+            *)       if [[ $(wp_kind "$f") == other ]]; then warn "not an image, video or scene: $f"; continue; fi
+                     mkdir -p "$d"; cp "$f" "$d/$n"; ok "added to $d: $n" ;;
+        esac
+    done
+}
+
+wp_usage() {
+    cat <<'USAGE'
+Usage: revolt wpapermgr [command]          (also: revolt wallpaper, revolt wp)
+
+  status                 current wallpaper, live scene state, integration, palette (default)
+  list                   live scenes and the images of the picker folder (* = current)
+  set NAME|FILE          switch: a scene name (eye-of-yhwh, eye-of-revolt ...), an image, a video or a .lwall
+  default                back to the default scene (eye-of-yhwh)
+  random [scene|image]   a random one
+  pause | resume | toggle   pause the live scene (it freezes, ~0.5% CPU)
+  stop | start           stop the live scene / start the current wallpaper again
+  palette [ARGS]         colour palette of the whole desktop (wall-hunt-palette: list, gruvbox, '#e0455a', wallpaper)
+  preview NAME|FILE      open a scene in a window (reloads when the file changes)
+  add FILE...            add scenes (.lwall, .toml is packed) or images/videos to the picker
+  integrate [--undo]     (re)connect wall-hunt with the shell: scenes + quickshell patch - run after updating end4-pC
+
+In the shell: SUPER+W opens the picker (live scenes are listed first), SUPER+ALT+W picks a random wallpaper.
+USAGE
+}
+
+cmd_wpapermgr() {
+    local sub=${1:-status}; shift || true
+    ((EUID)) || die "run it as your user, not as root (it manages your desktop)"
+    wp_init
+    case $sub in
+        status|st)          wp_status ;;
+        list|ls)            wp_list ;;
+        set|use)            (($#)) || die "which one? revolt wpapermgr list"
+                            local p; p=$(wp_resolve "$1") || die "not found: $1 (revolt wpapermgr list)"; wp_apply "$p" ;;
+        default)            local p; p=$(wp_resolve "$WP_DEFAULT") || die "the default scene is missing - revolt wpapermgr integrate"; wp_apply "$p" ;;
+        random|rand)        wp_random "$@" ;;
+        pause)              wp_ipc '{"command":["set_property","pause",true]}' >/dev/null || die "no live scene running"; ok "paused" ;;
+        resume|play)        wp_ipc '{"command":["set_property","pause",false]}' >/dev/null || die "no live scene running"; ok "running" ;;
+        toggle)             wp_ipc '{"command":["cycle","pause"]}' >/dev/null || die "no live scene running"; ok "toggled" ;;
+        stop)               have wall-hunt && wall-hunt stop >/dev/null 2>&1; ok "live scene stopped (the setting stays; start: revolt wpapermgr start)" ;;
+        start)              rm -f "$WP_FIRST"; wp_restore; wp_running && ok "live scene running" || true ;;
+        restore)            wp_restore ;;
+        palette|colors)     have wall-hunt-palette || die "wall-hunt is not installed"
+                            ((${#WP_QS[@]})) || die "no illogical-impulse / end4-pC config found"
+                            II_DIR=${WP_QS[0]} exec wall-hunt-palette "$@" ;;
+        preview)            have wall-hunt || die "wall-hunt is not installed"; (($#)) || die "which scene?"
+                            local p; p=$(wp_resolve "$1") || die "not found: $1"; exec wall-hunt preview "$p" ;;
+        add)                wp_add "$@" ;;
+        integrate|setup)    wp_integrate "$@" ;;
+        help|-h|--help)     wp_usage ;;
+        *)                  wp_usage; die "unknown: revolt wpapermgr $sub" ;;
+    esac
+}
+
 cmd_doctor() {
     case ${1:-} in -h|--help) cat <<'EOF'
 Usage: revolt doctor [--fix] [health options]
@@ -1961,6 +2250,7 @@ Commands:
   doctor                    health + how to fix every problem (--fix applies the safe fixes)
   rollback                  pick a snapshot from a menu and make it the running system
   fw [open|close] PORT      firewall: open / close ports for incoming connections (revolt fw help)
+  wpapermgr, wallpaper, wp  wallpapers: live wall-hunt scenes, images, palette (revolt wpapermgr help)
   clean                     package cache, orphans, old @.broken-* subvolumes
   mirrors                   refresh / rank mirror lists
   pacnew                    list, diff and merge .pacnew/.pacsave files
@@ -1986,6 +2276,7 @@ main() {
         health|check|alive)         cmd_health "$@" ;;
         doctor|dr)                  cmd_doctor "$@" ;;
         fw|firewall|port|ports)     cmd_fw "$@" ;;
+        wpapermgr|wallpaper|wall|wp) cmd_wpapermgr "$@" ;;
         rollback|rb)                snapshot_restore "$@" ;;
         clean)                      cmd_clean "$@" ;;
         mirrors)                    cmd_mirrors "$@" ;;

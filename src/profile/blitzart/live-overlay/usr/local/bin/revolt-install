@@ -1391,8 +1391,21 @@ phase_ii() { # graphical option only (runs AFTER the full upgrade)
     # the dots' start script (hypr/hyprstart: "check /usr/local/bin/hyprstart")
     [[ -f $h/.config/hypr/hyprstart ]] && install -Dm755 "$h/.config/hypr/hyprstart" "$MNT/usr/local/bin/hyprstart"
     ach chown -R "$u:$u" "/home/$u"
+    gui_wallpaper "$u"
     gui_check_fonts "$u"
     info "illogical-impulse + end4-pC installed; your dots were applied on top"
+}
+
+# Wallpapers: wall-hunt live scenes in the shell (patch + scenes), default eye-of-yhwh - done by the same
+# `revolt wpapermgr integrate` the user runs later (as the user; without wall-hunt: the dots' ~/Photos/wall.jpg).
+# The first Hyprland login applies it once through the shell's switchwall.sh, so the colours come from the scene.
+gui_wallpaper() {
+    local u=$1
+    msg "Wallpaper: wall-hunt live scenes (default: eye-of-yhwh)"
+    ach pacman -Q wall-hunt >/dev/null 2>&1 || warn "wall-hunt is not installed (not built into this ISO) - default wallpaper: ~/Photos/wall.jpg"
+    artix-chroot "$MNT" runuser -u "$u" -- env HOME="/home/$u" PATH=/usr/local/bin:/usr/bin \
+        revolt wpapermgr integrate --install 2>&1 | sed 's/^/  /' \
+        || warn "wallpaper setup failed - after logging in run: revolt wpapermgr integrate --install"
 }
 
 # LUKS: GRUB opens the partition (one passphrase), the initramfs then uses a key file stored inside the encrypted
