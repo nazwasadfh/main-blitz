@@ -1488,6 +1488,23 @@ wp_init() {
 }
 wp_bin()     { command -v wall-hunt 2>/dev/null; }
 wp_patched() { grep -q 'is_live_scene' "$1/scripts/colors/switchwall.sh" 2>/dev/null; }
+wp_patchfile() { # Revolt's integration patch: the installed system's copy (newest), else the wall-hunt package's
+    local f
+    for f in /usr/share/revolt-os/revolt-end4pc.patch "$WP_SYS/revolt-end4pc.patch"; do [[ -f $f ]] && { echo "$f"; return 0; }; done
+    return 1
+}
+wp_current_patch() { [[ -f $1/.revolt-integration.patch ]] && cmp -s "$1/.revolt-integration.patch" "$2"; }
+wp_unpatch() { # remove an integration: the exact patch it was made with, else (first version) its *.orig backups
+    local d=$1 f
+    if [[ -f $d/.revolt-integration.patch ]]; then
+        patch -d "$d" -p1 -R -s -f --no-backup-if-mismatch <"$d/.revolt-integration.patch" >/dev/null || return 1
+        rm -f "$d/.revolt-integration.patch"
+    else
+        while IFS= read -r -d '' f; do mv -f "$f" "${f%.orig}"; done < <(find "$d" -name '*.orig' -print0)
+    fi
+    find "$d" -name '*.orig' -delete 2>/dev/null
+    ! wp_patched "$d"
+}
 wp_switchwall() { # the switchwall.sh to use: a patched config first (only that one knows .lwall)
     local d
     for d in "${WP_QS[@]}"; do wp_patched "$d" && { echo "$d/scripts/colors/switchwall.sh"; return 0; }; done
@@ -1569,12 +1586,13 @@ wp_apply() { # path: through the shell's switchwall.sh (colours, thumbnail, lock
 }
 
 wp_integrate() { # [--install] [--undo]
-    local install=0 undo=0 a d f n copied=0 patchf=$WP_SYS/revolt-end4pc.patch
+    local install=0 undo=0 a d f n copied=0 patchf
+    patchf=$(wp_patchfile) || patchf=""
     for a in "$@"; do case $a in --install) install=1 ;; --undo) undo=1 ;; *) die "unknown option: $a" ;; esac; done
     if ((undo)); then
         for d in "${WP_QS[@]}"; do
             wp_patched "$d" || { info "$(basename "$d"): not integrated"; continue; }
-            patch -d "$d" -p1 -R -s --no-backup-if-mismatch <"$patchf" && ok "$(basename "$d"): integration removed" || warn "$(basename "$d"): could not undo the patch"
+            wp_unpatch "$d" && ok "$(basename "$d"): integration removed" || warn "$(basename "$d"): could not undo the patch"
         done
         return 0
     fi
@@ -1597,15 +1615,25 @@ wp_integrate() { # [--install] [--undo]
     info "scenes: $(find "$WP_LIVE" -maxdepth 1 -name '*.lwall' | wc -l) in $WP_LIVE ($copied new/updated)"
     # 2) the quickshell patch (.lwall like a video: picker, thumbnails, transparent background, pause, restore)
     ((${#WP_QS[@]})) || warn "no illogical-impulse / end4-pC config in ~/.config/quickshell - nothing to patch"
+    [[ -n $patchf ]] || warn "the integration patch is missing (/usr/share/revolt-os/revolt-end4pc.patch)"
     for d in "${WP_QS[@]}"; do
+        [[ -n $patchf ]] || break
         n=$(basename "$d")
-        if wp_patched "$d"; then info "$n: already integrated"; continue; fi
+        if wp_patched "$d" && wp_current_patch "$d" "$patchf"; then info "$n: already integrated"; continue; fi
+        if wp_patched "$d"; then   # an older Revolt integration: take it off, put the new one on
+            wp_unpatch "$d" || { warn "$n: cannot remove the older integration - reinstall end4-pC, then run this again"; continue; }
+            info "$n: older integration removed"
+        fi
         if patch -d "$d" -p1 -N --dry-run -s -f <"$patchf" >/dev/null 2>&1; then
-            patch -d "$d" -p1 -N -s -b -f <"$patchf" >/dev/null && ok "$n: integrated (originals kept as *.orig)"
+            patch -d "$d" -p1 -N -s -f --no-backup-if-mismatch <"$patchf" >/dev/null \
+                && cp "$patchf" "$d/.revolt-integration.patch" \
+                && ok "$n: integrated (live scenes + Revolt palettes in the settings)"
         else
             warn "$n: the patch does not fit this version of the config - live scenes are not available there"
         fi
     done
+    # Revolt palettes: take over an accent colour set before (dots / wall-hunt-palette), II's own palettes off
+    pal_init; pal_migrate
     # 3) first setup (installer): the default scene, shown from the first login
     if ((install)); then
         f=$WP_LIVE/$WP_DEFAULT.lwall
@@ -1670,8 +1698,13 @@ wp_status() {
     fi
     if have wall-hunt; then info "wall-hunt: $(pacman -Q wall-hunt 2>/dev/null | cut -d' ' -f2 || echo installed), $(find "$WP_LIVE" -maxdepth 1 -name '*.lwall' 2>/dev/null | wc -l) scene(s)"
     else info "wall-hunt: not installed"; fi
-    for s in "${WP_QS[@]}"; do info "$(basename "$s"): $(wp_patched "$s" && echo 'live scenes integrated' || echo 'NOT integrated (revolt wpapermgr integrate)')"; done
-    have wall-hunt-palette && [[ -f $WP_CONF ]] && ((${#WP_QS[@]})) && info "palette: $(II_DIR=${WP_QS[0]} wall-hunt-palette 2>/dev/null)"
+    local pf; pf=$(wp_patchfile) || pf=""
+    for s in "${WP_QS[@]}"; do
+        if ! wp_patched "$s"; then info "$(basename "$s"): NOT integrated (revolt wpapermgr integrate)"
+        elif [[ -n $pf ]] && ! wp_current_patch "$s" "$pf"; then info "$(basename "$s"): integrated, OUTDATED (revolt wpapermgr integrate updates it)"
+        else info "$(basename "$s"): integrated (live scenes, Revolt palettes)"; fi
+    done
+    info "colours: revolt palette"
     return 0
 }
 
@@ -1735,7 +1768,6 @@ Usage: revolt wpapermgr [command]          (also: revolt wallpaper, revolt wp)
   random [scene|image]   a random one
   pause | resume | toggle   pause the live scene (it freezes, ~0.5% CPU)
   stop | start           stop the live scene / start the current wallpaper again
-  palette [ARGS]         colour palette of the whole desktop (wall-hunt-palette: list, gruvbox, '#e0455a', wallpaper)
   preview NAME|FILE      open a scene in a window (reloads when the file changes)
   add FILE...            add scenes (.lwall, .toml is packed) or images/videos to the picker
   integrate [--undo]     (re)connect wall-hunt with the shell: scenes + quickshell patch - run after updating end4-pC
@@ -1761,9 +1793,7 @@ cmd_wpapermgr() {
         stop)               have wall-hunt && wall-hunt stop >/dev/null 2>&1; ok "live scene stopped (the setting stays; start: revolt wpapermgr start)" ;;
         start)              rm -f "$WP_FIRST"; wp_restore; wp_running && ok "live scene running" || true ;;
         restore)            wp_restore ;;
-        palette|colors)     have wall-hunt-palette || die "wall-hunt is not installed"
-                            ((${#WP_QS[@]})) || die "no illogical-impulse / end4-pC config found"
-                            II_DIR=${WP_QS[0]} exec wall-hunt-palette "$@" ;;
+        palette|colors)     die "palettes are managed by: revolt palette (revolt palette help)" ;;
         preview)            have wall-hunt || die "wall-hunt is not installed"; (($#)) || die "which scene?"
                             local p; p=$(wp_resolve "$1") || die "not found: $1"; exec wall-hunt preview "$p" ;;
         add)                wp_add "$@" ;;
@@ -1916,6 +1946,177 @@ Usage: revolt plugins [status]          enabled hyprpm plugins: loaded in Hyprla
 USAGE
                         ;;
         *) die "unknown: revolt plugins $sub (revolt plugins help)" ;;
+    esac
+}
+
+# ======================================================================== colour palettes (revolt palette)
+# Revolt palettes replace illogical-impulse's own colour schemes (the shell's settings list these, through the
+# Revolt patch of end4-pC). A palette is a Material You seed colour: the shell, GTK/Qt apps, the terminal and the
+# live scene's accents are all built from it. It is used while the wallpaper is a live wall-hunt scene (.lwall);
+# with any other wallpaper the colours come from the wallpaper itself (the palette stays chosen for later).
+# State: ~/.config/revolt-os/palette.json  {"palette": "<id>|wallpaper|custom", "seed": "#rrggbb"}
+# Own palettes: ~/.config/revolt-os/palettes.conf, one per line:  id|Name|#seed|#preview1 #preview2 #preview3
+PAL_BUILTIN=(
+    "revolt|Revolt|#b43429|#b43429 #9f1218 #a060a8"
+    "violet|Violet|#9d7cd8|#9d7cd8 #7aa2f7 #bb9af7"
+    "gruvbox|Gruvbox|#d79921|#d79921 #cc241d #98971a"
+    "gruvbox-red|Gruvbox red|#cc241d|#cc241d #d79921 #689d6a"
+    "catppuccin|Catppuccin|#cba6f7|#cba6f7 #f5c2e7 #89b4fa"
+    "rose-pine|Rosé Pine|#c4a7e7|#c4a7e7 #ebbcba #31748f"
+    "dracula|Dracula|#bd93f9|#bd93f9 #ff79c6 #50fa7b"
+    "nord|Nord|#88c0d0|#88c0d0 #81a1c1 #a3be8c"
+    "tokyo-night|Tokyo Night|#7aa2f7|#7aa2f7 #bb9af7 #7dcfff"
+    "kanagawa|Kanagawa|#7e9cd8|#7e9cd8 #957fb8 #98bb6c"
+    "everforest|Everforest|#a7c080|#a7c080 #83c092 #dbbc7f"
+    "solarized|Solarized|#268bd2|#268bd2 #2aa198 #b58900"
+    "crimson|Crimson|#e0455a|#e0455a #b4304a #f08a5d"
+    "emerald|Emerald|#3ccf91|#3ccf91 #2a9d8f #8ae9c1"
+    "amber|Amber|#f5a524|#f5a524 #e76f51 #ffd166"
+    "ocean|Ocean|#3fa7d6|#3fa7d6 #2a6f97 #59cd90"
+)
+pal_init() {
+    wp_init
+    PAL_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/revolt-os
+    PAL_STATE=$PAL_DIR/palette.json
+    PAL_USER=$PAL_DIR/palettes.conf
+}
+pal_all() { # id|Name|#seed|preview...  (own palettes override built-in ones of the same id)
+    local l; declare -A seen=()
+    if [[ -f $PAL_USER ]]; then
+        while IFS= read -r l; do
+            [[ $l =~ ^[[:space:]]*(#|$) ]] && continue
+            [[ $l =~ ^[a-z0-9_-]+\|[^|]+\|#[A-Fa-f0-9]{6} ]] || continue
+            seen[${l%%|*}]=1; echo "$l"
+        done <"$PAL_USER"
+    fi
+    for l in "${PAL_BUILTIN[@]}"; do [[ -n ${seen[${l%%|*}]:-} ]] || echo "$l"; done
+}
+pal_get() { pal_all | awk -F'|' -v id="$1" '$1 == id { print; exit }'; }
+pal_state() { jq -r ".${1} // \"\"" "$PAL_STATE" 2>/dev/null; }
+pal_write() { # palette seed
+    mkdir -p "$PAL_DIR"
+    jq -n --arg p "$1" --arg s "$2" '{palette: $p, seed: $s}' >"$PAL_STATE.tmp" && mv "$PAL_STATE.tmp" "$PAL_STATE"
+}
+pal_clear_ii() { # illogical-impulse's own palette settings off: accent colour and named scheme (they would win)
+    [[ -f $WP_CONF ]] || return 0
+    local t; t=$(mktemp)
+    jq '.appearance.palette.accentColor = "" | .appearance.palette.namedScheme = ""
+        | .appearance.palette.namedSchemePrimary = "" | .appearance.palette.namedSchemeSecondary = ""' "$WP_CONF" >"$t" \
+        && cat "$t" >"$WP_CONF"; rm -f "$t"
+}
+pal_migrate() { # first use: take over the accent colour set in illogical-impulse (e.g. by the dots / wall-hunt-palette)
+    [[ -f $PAL_STATE ]] && return 0
+    local acc id="" l
+    acc=$(jq -r '.appearance.palette.accentColor // ""' "$WP_CONF" 2>/dev/null)
+    if [[ $acc =~ ^#?[A-Fa-f0-9]{6}$ ]]; then
+        acc="#${acc#\#}"
+        while IFS= read -r l; do
+            IFS='|' read -r -a f <<<"$l"; [[ ${f[2],,} == "${acc,,}" ]] && { id=${f[0]}; break; }
+        done < <(pal_all)
+        pal_write "${id:-custom}" "$acc"
+    else
+        pal_write wallpaper ""
+    fi
+    pal_clear_ii
+}
+pal_live() { [[ $(wp_kind "$(wp_current)") == scene ]]; }
+pal_apply() { # regenerate the colours (shell's switchwall.sh, colours only) - only for a live scene
+    local cur sw; cur=$(wp_current)
+    if ! pal_live; then
+        info "the wallpaper is not a live scene (.lwall): colours come from the wallpaper - the palette is used with a live one"
+        return 0
+    fi
+    if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then info "saved - applied in the Hyprland session"; return 0; fi
+    sw=$(wp_switchwall) || die "no illogical-impulse / end4-pC config found"
+    if ! "$sw" --noswitch --image "$cur" </dev/null >"$WP_LOG" 2>&1; then
+        tail -n 15 "$WP_LOG" >&2; die "switchwall.sh failed (full log: $WP_LOG)"
+    fi
+    ok "colours updated"
+}
+pal_set() {
+    local a=$1 l f
+    case $a in
+        wallpaper|"") pal_write wallpaper ""; pal_clear_ii; ok "palette: from the wallpaper" ;;
+        \#*|[0-9a-fA-F]*)
+            if [[ $a =~ ^#?[A-Fa-f0-9]{6}$ ]]; then pal_write custom "#${a#\#}"; pal_clear_ii; ok "palette: custom #${a#\#}"
+            else l=$(pal_get "$a"); [[ -n $l ]] || die "unknown palette: $a (revolt palette list)"
+                 IFS='|' read -r -a f <<<"$l"; pal_write "${f[0]}" "${f[2]}"; pal_clear_ii; ok "palette: ${f[1]}"; fi ;;
+        *)  l=$(pal_get "$a"); [[ -n $l ]] || die "unknown palette: $a (revolt palette list)"
+            IFS='|' read -r -a f <<<"$l"; pal_write "${f[0]}" "${f[2]}"; pal_clear_ii; ok "palette: ${f[1]} (${f[2]})" ;;
+    esac
+    pal_apply
+}
+pal_list() {
+    local l cur; cur=$(pal_state palette)
+    if [[ ${1:-} == --json ]]; then
+        pal_all | jq -R -s -c 'split("\n") | map(select(length > 0) | split("|")
+            | {id: .[0], name: .[1], seed: .[2], preview: ((.[3] // .[2]) | split(" ") | map(select(length > 0)))})'
+        return 0
+    fi
+    while IFS='|' read -r id name seed _; do
+        local h=${seed#\#}
+        printf '  %s \e[48;2;%d;%d;%dm    \e[0m  %-13s %-14s %s\n' "$([[ $id == "$cur" ]] && echo '*' || echo ' ')" \
+            "0x${h:0:2}" "0x${h:2:2}" "0x${h:4:2}" "$id" "$name" "$seed"
+    done < <(pal_all)
+    printf '  %s        %-13s colours from the wallpaper\n' "$([[ $cur == wallpaper ]] && echo '*' || echo ' ')" wallpaper
+    [[ $cur == custom ]] && printf '  *        %-13s %s\n' custom "$(pal_state seed)"
+    return 0
+}
+pal_status() {
+    local p s; p=$(pal_state palette); s=$(pal_state seed)
+    msg "Revolt palette"
+    case $p in
+        wallpaper|"") info "palette: from the wallpaper" ;;
+        custom)       info "palette: custom $s" ;;
+        *)            info "palette: $(pal_get "$p" | cut -d'|' -f2) ($s)" ;;
+    esac
+    if pal_live; then info "in use: yes (the wallpaper is a live scene)"
+    else info "in use: no - the wallpaper is not a live scene (.lwall), colours come from the wallpaper"; fi
+    info "Material style: $(jq -r '.appearance.palette.type // "auto"' "$WP_CONF" 2>/dev/null)"
+}
+pal_usage() {
+    cat <<'USAGE'
+Usage: revolt palette [status]           the palette, and whether it is in use
+       revolt palette list [--json]      the palettes (* = chosen)
+       revolt palette set NAME           a palette: revolt, gruvbox, nord ... | '#e0455a' | wallpaper
+       revolt palette NAME               the same
+       revolt palette pick               pick a colour on the screen (hyprpicker)
+       revolt palette type TYPE          Material style: auto, scheme-tonal-spot, scheme-content, scheme-expressive,
+                                         scheme-fidelity, scheme-fruit-salad, scheme-monochrome, scheme-neutral, scheme-rainbow
+       revolt palette edit               own palettes (~/.config/revolt-os/palettes.conf)
+
+A palette colours the shell, the apps, the terminal and the live scene while the wallpaper is a live scene (.lwall,
+the first ones in the wallpaper picker). With an image or video wallpaper the colours come from the wallpaper.
+The shell's settings list the same palettes. Wallpapers themselves: revolt wpapermgr.
+USAGE
+}
+cmd_palette() {
+    local sub=${1:-status}; shift || true
+    ((EUID)) || die "run it as your user, not as root (it manages your desktop)"
+    pal_init
+    pal_migrate
+    case $sub in
+        status|st)      pal_status ;;
+        list|ls)        pal_list "$@" ;;
+        set|use)        (($#)) || die "which one? revolt palette list"; pal_set "$1" ;;
+        pick)           have hyprpicker || die "hyprpicker is not installed"
+                        local c; c=$(hyprpicker --no-fancy 2>/dev/null) || die "no colour picked"; pal_set "$c" ;;
+        type)           (($#)) || die "which type? revolt palette help"
+                        [[ $1 =~ ^(auto|scheme-(tonal-spot|content|expressive|fidelity|fruit-salad|monochrome|neutral|rainbow))$ ]] || die "unknown type: $1"
+                        local t; t=$(mktemp); jq --arg t "$1" '.appearance.palette.type = $t' "$WP_CONF" >"$t" && cat "$t" >"$WP_CONF"; rm -f "$t"
+                        ok "Material style: $1"; pal_apply ;;
+        apply)          pal_apply ;;
+        edit)           mkdir -p "$PAL_DIR"
+                        [[ -f $PAL_USER ]] || cat >"$PAL_USER" <<'CONF'
+# Own Revolt palettes - one per line:  id|Name|#seed|#preview1 #preview2 #preview3
+# The seed is the colour Material You builds the whole palette from; the preview colours are only for the list.
+# An id of a built-in palette (revolt, gruvbox, nord ...) replaces it. After editing: Reload in the shell's settings.
+#
+# blood|Blood moon|#8a0303|#8a0303 #c41e3a #2b2b2b
+CONF
+                        if [[ -t 0 ]]; then "${EDITOR:-nano}" "$PAL_USER"; else xdg-open "$PAL_USER" >/dev/null 2>&1 & fi ;;
+        help|-h|--help) pal_usage ;;
+        *)              pal_set "$sub" ;;
     esac
 }
 
@@ -2422,6 +2623,7 @@ Commands:
   rollback                  pick a snapshot from a menu and make it the running system
   fw [open|close] PORT      firewall: open / close ports for incoming connections (revolt fw help)
   wpapermgr, wallpaper, wp  wallpapers: live wall-hunt scenes, images, palette (revolt wpapermgr help)
+  palette                   colour palettes of the desktop (live wallpapers): list, set, pick (revolt palette help)
   plugins                   Hyprland plugins: loaded or not and why; 'fix' rebuilds them (revolt plugins help)
   clean                     package cache, orphans, old @.broken-* subvolumes
   mirrors                   refresh / rank mirror lists
@@ -2450,6 +2652,7 @@ main() {
         fw|firewall|port|ports)     cmd_fw "$@" ;;
         wpapermgr|wallpaper|wall|wp) cmd_wpapermgr "$@" ;;
         plugins|plugin|hyprpm)      cmd_plugins "$@" ;;
+        palette|pal|colors|colours) cmd_palette "$@" ;;
         rollback|rb)                snapshot_restore "$@" ;;
         clean)                      cmd_clean "$@" ;;
         mirrors)                    cmd_mirrors "$@" ;;

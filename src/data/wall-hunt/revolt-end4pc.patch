@@ -94,8 +94,358 @@ index 6114776..40c7f5e 100644
                              fillMode: Image.PreserveAspectCrop
                              asynchronous: true
                              cache: true
+diff --git a/modules/ii/settings/DashboardSchemeCard.qml b/modules/ii/settings/DashboardSchemeCard.qml
+index f3c3462..1335df7 100644
+--- a/modules/ii/settings/DashboardSchemeCard.qml
++++ b/modules/ii/settings/DashboardSchemeCard.qml
+@@ -9,62 +9,21 @@ import qs.modules.common.widgets
+ DashboardCard {
+     id: root
+ 
+-    readonly property string modeKey: Appearance.m3colors.darkmode ? "dark" : "light"
+-    readonly property var options: ColorSchemes.schemeOptions()
++    // Revolt patch: Revolt palettes (revolt palette) instead of illogical-impulse's colour schemes.
++    // They apply while the wallpaper is a live scene (.lwall); otherwise the card is greyed out and says so.
++    readonly property var options: RevoltPalette.options()
++    readonly property bool usable: RevoltPalette.live
+ 
+     tint: Appearance.colors.colLayer1
+ 
+-    function dotsFor(value) {
+-        if (value === "") return ColorSchemes.materialPreview().slice(0, 3).map(o => o.color);
+-        const data = ColorSchemes.schemes[value];
+-        if (!data) return [];
+-        const accents = data.accents[root.modeKey];
+-        return ["primary", "secondary", "tertiary"].map(slot => accents[data.defaults[slot]]).filter(c => c !== undefined);
+-    }
+-
+-    component AccentRow: RowLayout {
+-        id: accentRow
+-        property string slot: "primary"
+-        property string label: ""
+-
+-        Layout.fillWidth: true
+-        spacing: 4
+-
+-        StyledText {
+-            text: accentRow.label
+-            font.pixelSize: Appearance.font.pixelSize.smaller
+-            color: Appearance.colors.colSubtext
+-        }
+-
+-        Item { Layout.fillWidth: true }
+-
+-        Repeater {
+-            model: ColorSchemes.accentOptions()
+-
+-            delegate: DashboardSwatchDot {
+-                required property var modelData
+-
+-                swatchColor: modelData.color
+-                selected: ColorSchemes.currentAccent(accentRow.slot) === modelData.value
+-                ringColor: Appearance.colors.colOnLayer1
+-                onClicked: {
+-                    const value = modelData.value;
+-                    Qt.callLater(() => ColorSchemes.setAccent(accentRow.slot, value, false));
+-                }
+-            }
+-        }
++    function dotsFor(option) {
++        if (option.value === "") return ColorSchemes.materialPreview().slice(0, 3).map(o => o.color);
++        return option.preview ?? [];
+     }
+ 
+     readonly property real tileWidth: 118
+     readonly property real tileGap: 10
+ 
+-    readonly property real accentTarget: ColorSchemes.current !== "" ? 104 : 0
+-    property real accentHeight: accentTarget
+-
+-    Behavior on accentHeight {
+-        SpringAnimation { spring: 3.2; damping: 0.28 }
+-    }
+-
+     function scrollBy(delta) {
+         const maxX = Math.max(0, chipsFlick.contentWidth - chipsFlick.width);
+         chipsFlick.contentX = Math.max(0, Math.min(maxX, chipsFlick.contentX + delta));
+@@ -84,8 +43,9 @@ DashboardCard {
+     Component.onCompleted: Qt.callLater(revealSelected)
+ 
+     Connections {
+-        target: ColorSchemes
+-        function onSchemesChanged() { Qt.callLater(root.revealSelected) }
++        target: RevoltPalette
++        function onPalettesChanged() { Qt.callLater(root.revealSelected) }
++        function onCurrentChanged() { Qt.callLater(root.revealSelected) }
+     }
+ 
+     ColumnLayout {
+@@ -112,13 +72,13 @@ DashboardCard {
+                 spacing: 0
+ 
+                 StyledText {
+-                    text: Translation.tr("Color scheme")
++                    text: Translation.tr("Revolt palette")
+                     font.pixelSize: Appearance.font.pixelSize.larger
+                     font.weight: Font.DemiBold
+                     color: Appearance.colors.colOnLayer1
+                 }
+                 StyledText {
+-                    text: ColorSchemes.currentData?.name ?? "Material"
++                    text: root.usable ? RevoltPalette.currentName : Translation.tr("From the wallpaper")
+                     font.pixelSize: Appearance.font.pixelSize.smaller
+                     color: Appearance.colors.colSubtext
+                 }
+@@ -130,19 +90,21 @@ DashboardCard {
+                 implicitHeight: 36
+                 horizontalPadding: 14
+                 buttonRadius: 18
++                enabled: root.usable
++                opacity: enabled ? 1 : 0.4
+                 colBackground: Appearance.colors.colSecondaryContainer
+                 colBackgroundHover: Appearance.colors.colSecondaryContainerHover
+                 colRipple: Appearance.colors.colSecondaryContainerActive
+-                downAction: () => Qt.callLater(() => ColorSchemes.addScheme())
++                downAction: () => Qt.callLater(() => RevoltPalette.pickCustom())
+                 contentItem: RowLayout {
+                     spacing: 6
+                     MaterialSymbol {
+-                        text: "add"
++                        text: "colorize"
+                         iconSize: 18
+                         color: Appearance.colors.colOnSecondaryContainer
+                     }
+                     StyledText {
+-                        text: Translation.tr("Add scheme")
++                        text: Translation.tr("Custom colour")
+                         font.pixelSize: Appearance.font.pixelSize.small
+                         color: Appearance.colors.colOnSecondaryContainer
+                     }
+@@ -150,10 +112,36 @@ DashboardCard {
+             }
+         }
+ 
++        RowLayout {
++            Layout.fillWidth: true
++            Layout.bottomMargin: 10
++            visible: !root.usable
++            spacing: 8
++
++            MaterialSymbol {
++                text: "info"
++                iconSize: 18
++                color: Appearance.colors.colSubtext
++            }
++            StyledText {
++                Layout.fillWidth: true
++                text: RevoltPalette.statusText
++                wrapMode: Text.WordWrap
++                font.pixelSize: Appearance.font.pixelSize.smaller
++                color: Appearance.colors.colSubtext
++            }
++        }
++
+         Item {
+             id: chipsArea
+             Layout.fillWidth: true
+             Layout.fillHeight: true
++            enabled: root.usable
++            opacity: enabled ? 1 : 0.35
++
++            Behavior on opacity {
++                NumberAnimation { duration: 200 }
++            }
+ 
+             Flickable {
+                 id: chipsFlick
+@@ -181,17 +169,11 @@ DashboardCard {
+                             id: tile
+                             required property var modelData
+ 
+-                            readonly property bool selected: ColorSchemes.current === modelData.value
+-                            readonly property var scheme: ColorSchemes.schemes[modelData.value] ?? null
+-                            readonly property string schemePath: scheme === null ? ""
+-                                : scheme.source === "user" ? `${ColorSchemes.userDir}/${modelData.value}.json`
+-                                : `${FileUtils.trimFileProtocol(Directories.scriptPath)}/colors/schemes/${modelData.value}.json`
+-                            property var palette: ({})
+-                            readonly property var dots: root.dotsFor(modelData.value)
+-                            readonly property color surfaceColor: modelData.value === "" ? Appearance.colors.colSecondaryContainer
+-                                : (palette.surface_container ?? palette.surface ?? Appearance.colors.colSecondaryContainer)
+-                            readonly property color textColor: modelData.value === "" ? Appearance.colors.colOnSecondaryContainer
+-                                : (palette.on_surface ?? Appearance.colors.colOnSecondaryContainer)
++                            // with a non-live wallpaper nothing is selected: the colours come from the wallpaper
++                            readonly property bool selected: root.usable && RevoltPalette.current === modelData.value
++                            readonly property var dots: root.dotsFor(modelData)
++                            readonly property color surfaceColor: Appearance.colors.colSecondaryContainer
++                            readonly property color textColor: Appearance.colors.colOnSecondaryContainer
+ 
+                             width: root.tileWidth
+                             height: tiles.height
+@@ -204,18 +186,7 @@ DashboardCard {
+                             colRipple: Qt.rgba(1, 1, 1, 0.25)
+                             downAction: () => {
+                                 const value = modelData.value;
+-                                Qt.callLater(() => ColorSchemes.setScheme(value, false));
+-                            }
+-
+-                            FileView {
+-                                path: tile.schemePath
+-                                onLoaded: {
+-                                    try {
+-                                        tile.palette = JSON.parse(text())[root.modeKey] ?? {};
+-                                    } catch (e) {
+-                                        tile.palette = {};
+-                                    }
+-                                }
++                                Qt.callLater(() => RevoltPalette.set(value));
+                             }
+ 
+                             contentItem: ColumnLayout {
+@@ -339,20 +310,5 @@ DashboardCard {
+             }
+         }
+ 
+-        Item {
+-            Layout.fillWidth: true
+-            Layout.preferredHeight: Math.max(0, root.accentHeight)
+-            clip: true
+-
+-            ColumnLayout {
+-                anchors.left: parent.left
+-                anchors.right: parent.right
+-                anchors.bottom: parent.bottom
+-                spacing: 12
+-
+-                AccentRow { slot: "primary"; label: Translation.tr("Primary") }
+-                AccentRow { slot: "secondary"; label: Translation.tr("Secondary") }
+-            }
+-        }
+     }
+ }
+diff --git a/modules/ii/settings/pages/InterfaceConfig.qml b/modules/ii/settings/pages/InterfaceConfig.qml
+index 3b3c6f3..a2516f1 100644
+--- a/modules/ii/settings/pages/InterfaceConfig.qml
++++ b/modules/ii/settings/pages/InterfaceConfig.qml
+@@ -15,72 +15,25 @@ ContentPage {
+         Layout.fillHeight: true
+         spacing: 20
+ 
++        // Revolt patch: Revolt palettes (revolt palette) instead of illogical-impulse's colour schemes
+         ContentSection {
+             icon: "palette"
+             shape: MaterialShape.Shape.Cookie9Sided
+-            title: Translation.tr("Color Schemes")
++            title: Translation.tr("Revolt palette")
+ 
+             GroupedList {
+                 ConfigComboBox {
+                     Layout.fillWidth: true
++                    enabled: RevoltPalette.live
++                    opacity: enabled ? 1 : 0.45
+                     buttonIcon: "format_paint"
+-                    text: Translation.tr("Color scheme")
+-                    description: Translation.tr("Material follows your wallpaper")
++                    text: Translation.tr("Palette")
++                    description: RevoltPalette.statusText
+                     fieldWidth: 220
+                     fixedWidth: true
+-                    model: ColorSchemes.schemeOptions()
+-                    currentValue: ColorSchemes.current
+-                    onSelected: newValue => ColorSchemes.setScheme(newValue)
+-                }
+-                RowLayout {
+-                    enabled: ColorSchemes.currentData !== null
+-                    opacity: enabled ? 1 : 0.55
+-                    Layout.fillWidth: true
+-                    Layout.leftMargin: 8
+-                    Layout.rightMargin: 8
+-                    spacing: 10
+-                    MaterialSymbol {
+-                        text: "brush"
+-                        iconSize: Appearance.font.pixelSize.normal + 5
+-                        color: Appearance.colors.colOnLayer0
+-                    }
+-                    StyledText {
+-                        text: Translation.tr("Accent")
+-                        color: Appearance.colors.colOnLayer0
+-                    }
+-                    Item { Layout.fillWidth: true }
+-                    CustomColorSelectionArray {
+-                        spacing: 4
+-                        swatchSize: 36
+-                        options: ColorSchemes.accentOptions()
+-                        currentValue: ColorSchemes.currentAccent("primary")
+-                        onSelected: newValue => ColorSchemes.setAccent("primary", newValue)
+-                    }
+-                }
+-                RowLayout {
+-                    enabled: ColorSchemes.currentData !== null
+-                    opacity: enabled ? 1 : 0.55
+-                    Layout.fillWidth: true
+-                    Layout.leftMargin: 8
+-                    Layout.rightMargin: 8
+-                    spacing: 10
+-                    MaterialSymbol {
+-                        text: "colors"
+-                        iconSize: Appearance.font.pixelSize.normal + 5
+-                        color: Appearance.colors.colOnLayer0
+-                    }
+-                    StyledText {
+-                        text: Translation.tr("Secondary")
+-                        color: Appearance.colors.colOnLayer0
+-                    }
+-                    Item { Layout.fillWidth: true }
+-                    CustomColorSelectionArray {
+-                        spacing: 4
+-                        swatchSize: 36
+-                        options: ColorSchemes.accentOptions()
+-                        currentValue: ColorSchemes.currentAccent("secondary")
+-                        onSelected: newValue => ColorSchemes.setAccent("secondary", newValue)
+-                    }
++                    model: RevoltPalette.options()
++                    currentValue: RevoltPalette.live ? RevoltPalette.current : ""
++                    onSelected: newValue => RevoltPalette.set(newValue)
+                 }
+                 RowLayout {
+                     Layout.fillWidth: true
+@@ -89,18 +42,20 @@ ContentPage {
+                     spacing: 8
+                     RippleButtonWithIcon {
+                         Layout.fillWidth: true
+-                        materialIcon: "add"
+-                        mainText: Translation.tr("Add scheme")
+-                        onClicked: ColorSchemes.addScheme()
++                        enabled: RevoltPalette.live
++                        opacity: enabled ? 1 : 0.45
++                        materialIcon: "colorize"
++                        mainText: Translation.tr("Custom colour")
++                        onClicked: RevoltPalette.pickCustom()
+                         colBackground: Appearance.colors.colSecondaryContainer
+                         colBackgroundHover: Appearance.colors.colSecondaryContainerHover
+                         colRipple: Appearance.colors.colSecondaryContainerActive
+                     }
+                     RippleButtonWithIcon {
+                         Layout.fillWidth: true
+-                        materialIcon: "folder_open"
+-                        mainText: Translation.tr("Open folder")
+-                        onClicked: ColorSchemes.openFolder()
++                        materialIcon: "edit"
++                        mainText: Translation.tr("Own palettes")
++                        onClicked: RevoltPalette.openFile()
+                         colBackground: Appearance.colors.colSecondaryContainer
+                         colBackgroundHover: Appearance.colors.colSecondaryContainerHover
+                         colRipple: Appearance.colors.colSecondaryContainerActive
+@@ -109,7 +64,7 @@ ContentPage {
+                         Layout.fillWidth: true
+                         materialIcon: "refresh"
+                         mainText: Translation.tr("Reload")
+-                        onClicked: ColorSchemes.reload()
++                        onClicked: RevoltPalette.reload()
+                         colBackground: Appearance.colors.colSecondaryContainer
+                         colBackgroundHover: Appearance.colors.colSecondaryContainerHover
+                         colRipple: Appearance.colors.colSecondaryContainerActive
 diff --git a/modules/ii/settings/pages/QuickConfig.qml b/modules/ii/settings/pages/QuickConfig.qml
-index 4b36886..df95159 100644
+index 4b36886..c76cbd2 100644
 --- a/modules/ii/settings/pages/QuickConfig.qml
 +++ b/modules/ii/settings/pages/QuickConfig.qml
 @@ -386,7 +386,7 @@ ContentPage {
@@ -107,6 +457,85 @@ index 4b36886..df95159 100644
                          ? Config.options.background.thumbnailPath
                          : Config.options.background.wallpaperPath
                      cache: false
+@@ -513,48 +513,55 @@ ContentPage {
+                             }
+                         }
+ 
+-                        RippleButton {
++                        // Revolt patch: the Revolt palette (revolt palette) instead of picking an accent colour.
++                        // Greyed out, with the reason, while the wallpaper is not a live scene (.lwall).
++                        BarScreenPopupButton {
+                             id: accentColorButton
+-                            visible: ColorSchemes.current === ""
++                            z: 11
+                             anchors.right: parent.right
+                             anchors.verticalCenter: parent.verticalCenter
+                             width: 48
+                             height: parent.height
+-                            padding: 0
+-                            colBackground: Appearance.colors.colTertiaryContainer
+-                            colBackgroundHover: Appearance.colors.colTertiaryContainerHover
+-                            onClicked: {
+-                                Quickshell.execDetached([Directories.wallpaperSwitchScriptPath, "--noswitch", "--color"]);
+-                            }
+-                            contentItem: Item {
+-                                anchors.fill: parent
+-
+-                                MaterialSymbol {
+-                                    anchors.centerIn: parent
+-                                    text: "colorize"
+-                                    iconSize: 22
+-                                    color: Appearance.colors.colOnLayer1
++                            opacity: RevoltPalette.live ? 1 : 0.45
++                            iconText: "palette"
++                            popupId: "revoltPalette"
++                            popupHost: page
++                            popupXOffset: isMinimal ? -80 : -100
++                            backdrop: wallpaperImg
++                            popupTitle: RevoltPalette.live ? Translation.tr("Revolt palette") : Translation.tr("Revolt palette: live wallpapers only")
++                            options: RevoltPalette.live
++                                ? RevoltPalette.options().concat([{ displayName: Translation.tr("Custom colour..."), icon: "colorize", value: "__pick" }])
++                                : [
++                                    { displayName: Translation.tr("Works only with .lwall"), icon: "block", value: "__info" },
++                                    { displayName: Translation.tr("(first in the wallpaper picker)"), icon: "wallpaper", value: "__info" },
++                                    { displayName: Translation.tr("Now: colours from the wallpaper"), icon: "image", value: "__info" }
++                                ]
++                            isCurrentValue: value => RevoltPalette.live && RevoltPalette.current === value
++                            pickValue: value => {
++                                if (value === "__info")
++                                    return;
++                                if (value === "__pick") {
++                                    RevoltPalette.pickCustom();
++                                    return;
+                                 }
+-                            }
+-                            StyledToolTip {
+-                                text: "Change accent color"
++                                RevoltPalette.set(value);
+                             }
+                         }
+ 
+                         BarScreenPopupButton {
+                             id: schemeButton
+                             z: 11
+-                            anchors.right: accentColorButton.visible ? accentColorButton.left : parent.right
+-                            anchors.rightMargin: accentColorButton.visible ? 6 : 0
++                            anchors.right: accentColorButton.left
++                            anchors.rightMargin: 6
+                             anchors.verticalCenter: parent.verticalCenter
+                             width: 48
+                             height: parent.height
+-                            iconText: "palette"
++                            iconText: "tune"
+                             popupId: "schemes"
+                             popupHost: page
+                             popupXOffset: (isMinimal ? -30 : -40) - (namedMode ? 68 : 0)
+                             backdrop: wallpaperImg
+-                            popupTitle: Translation.tr("Color scheme")
++                            popupTitle: Translation.tr("Material style")
+                             readonly property bool namedMode: ColorSchemes.current !== ""
+                             options: namedMode ? [{ displayName: "Material", icon: "auto_awesome", value: "" }].concat(
+                                 ColorSchemes.schemeOptions().filter(o => o.value !== "").map(o => ({ displayName: o.displayName, icon: "palette", value: o.value }))
 diff --git a/modules/ii/sidebarRight/SidebarRightContent.qml b/modules/ii/sidebarRight/SidebarRightContent.qml
 index 7a33327..d1c047c 100644
 --- a/modules/ii/sidebarRight/SidebarRightContent.qml
@@ -159,7 +588,7 @@ index dbf07f2..c77615e 100644
                  // and stays small enough for the pixmap cache to keep it between openings
                  sourceSize: Qt.size(480, 480)
 diff --git a/scripts/colors/switchwall.sh b/scripts/colors/switchwall.sh
-index 8e7bd24..cdbab81 100755
+index 8e7bd24..ef7fa95 100755
 --- a/scripts/colors/switchwall.sh
 +++ b/scripts/colors/switchwall.sh
 @@ -149,6 +149,8 @@ apply_named_qt() {
@@ -171,7 +600,7 @@ index 8e7bd24..cdbab81 100755
      if [ -f "$SHELL_CONFIG_FILE" ] && [ "$(jq -r '.background.collage.enable // false' "$SHELL_CONFIG_FILE")" == "true" ]; then
          return
      fi
-@@ -208,6 +210,36 @@ VIDEO_OPTS="no-audio loop hwdec=auto scale=bilinear interpolation=no video-sync=
+@@ -208,6 +210,46 @@ VIDEO_OPTS="no-audio loop hwdec=auto scale=bilinear interpolation=no video-sync=
  MPV_SOCKET_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
  MPV_SOCKET_PREFIX="$MPV_SOCKET_DIR/mpvpaper-"
  
@@ -183,6 +612,16 @@ index 8e7bd24..cdbab81 100755
 +
 +is_live_scene() {
 +    [[ "${1##*.}" == "lwall" ]]
++}
++
++# Revolt palettes: the seed colour of the palette chosen with `revolt palette` (or in the settings). It colours the
++# shell, the apps and the scene while the wallpaper is a live scene; empty = colours from the scene itself.
++REVOLT_PALETTE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/revolt-os/palette.json"
++revolt_palette_seed() {
++    local s
++    s=$(jq -r '.seed // ""' "$REVOLT_PALETTE_FILE" 2>/dev/null)
++    [[ "$s" =~ ^#[A-Fa-f0-9]{6}$ ]] && echo "$s"
++    return 0
 +}
 +
 +start_wall_hunt() {
@@ -208,7 +647,7 @@ index 8e7bd24..cdbab81 100755
  is_video() {
      local extension="${1##*.}"
      [[ "$extension" == "mp4" || "$extension" == "webm" || "$extension" == "mkv" || "$extension" == "avi" || "$extension" == "mov" ]] && return 0 || return 1
-@@ -215,6 +247,7 @@ is_video() {
+@@ -215,6 +257,7 @@ is_video() {
  
  kill_existing_mpvpaper() {
      pkill -f -9 mpvpaper || true
@@ -216,7 +655,7 @@ index 8e7bd24..cdbab81 100755
  }
  
  create_restore_script() {
-@@ -301,7 +334,30 @@ switch() {
+@@ -301,7 +344,36 @@ switch() {
              kill_existing_mpvpaper
          fi
  
@@ -242,12 +681,27 @@ index 8e7bd24..cdbab81 100755
 +                start_wall_hunt "$imgpath"
 +                create_scene_restore_script "$imgpath"
 +            fi
-+            matugen_args+=(image "$thumbnail")
-+            generate_colors_material_args=(--path "$thumbnail")
++            revolt_seed="$(revolt_palette_seed)"
++            if [[ -n "$revolt_seed" ]]; then
++                matugen_args+=(color hex "$revolt_seed")
++                generate_colors_material_args=(--color "$revolt_seed")
++            else
++                matugen_args+=(image "$thumbnail")
++                generate_colors_material_args=(--path "$thumbnail")
++            fi
 +        elif is_video "$imgpath"; then
              mkdir -p "$THUMBNAIL_DIR"
  
              missing_deps=()
+@@ -603,6 +675,8 @@ main() {
+     fi
+ 
+     named_scheme="$(get_named_scheme_from_config)"
++    # Revolt: illogical-impulse's named schemes are replaced by Revolt palettes (revolt palette) - never use one
++    named_scheme=""
+     if [[ -n "$named_scheme" && ! -f "$SCRIPT_DIR/schemes/$named_scheme.json" && ! -f "$(dirname "$SHELL_CONFIG_FILE")/schemes/$named_scheme.json" ]]; then
+         echo "[switchwall.sh] Warning: Unknown named scheme '$named_scheme', ignoring" >&2
+         named_scheme=""
 diff --git a/scripts/thumbnails/generate-thumbnails-magick.sh b/scripts/thumbnails/generate-thumbnails-magick.sh
 index 3c46460..548153b 100755
 --- a/scripts/thumbnails/generate-thumbnails-magick.sh
@@ -267,6 +721,133 @@ index 3c46460..548153b 100755
      magick "$abs_path" -resize "${THUMBNAIL_SIZE}x${THUMBNAIL_SIZE}" "$out"
  }
  
+diff --git a/services/ColorSchemes.qml b/services/ColorSchemes.qml
+index 707bc34..7cdf3ec 100644
+--- a/services/ColorSchemes.qml
++++ b/services/ColorSchemes.qml
+@@ -16,7 +16,9 @@ Singleton {
+     property var schemes: ({})
+     readonly property var schemeIds: Object.keys(root.schemes)
+ 
+-    readonly property string current: Config.options.appearance.palette.namedScheme
++    // Revolt patch: illogical-impulse's named colour schemes are replaced by Revolt palettes (services/RevoltPalette.qml),
++    // so the shell is always on Material colours here (from the wallpaper, or from the Revolt palette's seed).
++    readonly property string current: ""
+     readonly property var currentData: root.schemes[root.current] ?? null
+ 
+     function schemeOptions() {
+diff --git a/services/RevoltPalette.qml b/services/RevoltPalette.qml
+new file mode 100644
+index 0000000..fb88187
+--- /dev/null
++++ b/services/RevoltPalette.qml
+@@ -0,0 +1,106 @@
++pragma Singleton
++
++// Revolt palettes (Revolt patch): the colour palettes of the desktop come from `revolt palette`, not from
++// illogical-impulse's own colour schemes. A palette is a Material You seed colour; it is used while the wallpaper is
++// a live wall-hunt scene (.lwall). With any other wallpaper the colours come from the wallpaper itself.
++// State: ~/.config/revolt-os/palette.json (written by `revolt palette`); the list: `revolt palette list --json`.
++
++import QtQuick
++import Quickshell
++import Quickshell.Io
++import qs
++import qs.modules.common
++
++Singleton {
++    id: root
++
++    readonly property string revolt: "/usr/local/bin/revolt"
++    readonly property string configDir: `${Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")}/revolt-os`
++    readonly property string statePath: `${root.configDir}/palette.json`
++
++    property var palettes: []          // [{ id, name, seed, preview: ["#rrggbb", ...] }]
++    property string current: ""        // palette id; "" = colours from the wallpaper; "custom" = custom seed
++    property string seed: ""           // the seed colour in use (palette's or custom)
++
++    readonly property string wallpaperPath: Config.options.background.wallpaperPath ?? ""
++    readonly property bool live: /\.lwall$/i.test(root.wallpaperPath)
++    readonly property bool active: root.live && root.current !== ""
++    readonly property var currentData: root.palettes.find(p => p.id === root.current) ?? null
++    readonly property string currentName: root.current === "" ? Translation.tr("From the wallpaper")
++        : root.current === "custom" ? Translation.tr("Custom") + " " + root.seed
++        : (root.currentData?.name ?? root.current)
++    readonly property string statusText: !root.live
++        ? Translation.tr("Revolt palettes work only with live wallpapers (.lwall - the first ones in the wallpaper picker). Colours now come from the wallpaper.")
++        : root.current === "" ? Translation.tr("Colours come from the live wallpaper")
++        : Translation.tr("Palette: %1").arg(root.currentName)
++
++    // [{ displayName, value, preview }] - "" first (from the wallpaper)
++    function options() {
++        const list = [{ displayName: Translation.tr("From the wallpaper"), value: "", icon: "wallpaper", preview: [] }];
++        for (const p of root.palettes)
++            list.push({ displayName: p.name, value: p.id, icon: "palette", preview: p.preview ?? [p.seed] });
++        if (root.current === "custom")
++            list.push({ displayName: Translation.tr("Custom") + " " + root.seed, value: "custom", icon: "colorize", preview: [root.seed] });
++        return list;
++    }
++
++    function set(id) {
++        if (id === "custom") return;
++        Quickshell.execDetached([root.revolt, "palette", "set", id === "" ? "wallpaper" : id]);
++    }
++
++    function pickCustom() {
++        GlobalStates.settingsOpen = false;   // hyprpicker needs the screen
++        pickTimer.restart();
++    }
++
++    function openFile() {
++        GlobalStates.settingsOpen = false;
++        Quickshell.execDetached([root.revolt, "palette", "edit"]);
++    }
++
++    function reload() {
++        listProc.running = false;
++        listProc.running = true;
++    }
++
++    Timer {
++        id: pickTimer
++        interval: 500
++        onTriggered: Quickshell.execDetached([root.revolt, "palette", "pick"])
++    }
++
++    FileView {
++        id: stateFile
++        path: root.statePath
++        watchChanges: true
++        onFileChanged: reload()
++        onLoaded: {
++            try {
++                const s = JSON.parse(text());
++                root.current = s.palette === "wallpaper" ? "" : (s.palette ?? "");
++                root.seed = s.seed ?? "";
++            } catch (e) {
++                root.current = "";
++                root.seed = "";
++            }
++            root.reload();   // user palettes may have changed with it
++        }
++        onLoadFailed: { root.current = ""; root.seed = ""; }
++    }
++
++    Process {
++        id: listProc
++        command: [root.revolt, "palette", "list", "--json"]
++        running: true
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    root.palettes = JSON.parse(text);
++                } catch (e) {
++                    console.warn("[RevoltPalette] cannot read the palette list:", e);
++                }
++            }
++        }
++    }
++}
 diff --git a/services/Wallpapers.qml b/services/Wallpapers.qml
 index 36a2695..ee4ba8d 100644
 --- a/services/Wallpapers.qml

@@ -163,7 +163,6 @@ an engraved eye that follows the cursor, blinks, reacts to clicks) on the GPU, a
     revolt wp default              # back to eye-of-yhwh
     revolt wp random [scene|image]
     revolt wp pause | resume | toggle | stop | start
-    revolt wp palette gruvbox      # whole-desktop palette (wall-hunt-palette: list, '#e0455a', wallpaper ...)
     revolt wp preview eye-of-yhwh  # the scene in a window, reloads on save
     revolt wp add my.toml pic.jpg  # .toml is packed, .lwall -> scenes, images/videos -> ~/Obrazy/Wallpapers
     revolt wp integrate [--undo]   # after updating end4-pC: scenes + patch again (--undo removes the patch)
@@ -171,6 +170,40 @@ an engraved eye that follows the cursor, blinks, reacts to clicks) on the GPU, a
 Changing the wallpaper always goes through the shell's own `switchwall.sh`, so colours, lock screen and the picker
 stay in sync. Tested here: package build steps, `integrate` (patch, scenes, default, idempotent, `--undo`), `list`,
 `add`, rendering without a GPU. Not tested: the live session itself (Hyprland, the picker, IPC pause).
+
+## Revolt palettes: `revolt palette` (GUI option only)
+
+The colour palettes of the desktop are **Revolt palettes**, not illogical-impulse's own colour schemes. A palette is a
+Material You seed colour: the shell, GTK/Qt apps, the terminal and the live scene's accents are all built from it.
+
+- **Used while the wallpaper is a live scene (`.lwall`).** With an image or video wallpaper the colours come from the
+  wallpaper; the chosen palette is kept for the next live scene.
+- **In the shell's settings** (Revolt patch of end4-pC, `src/data/wall-hunt/revolt-end4pc.patch`): the dashboard's
+  colour card, the Interface page and the quick settings' palette button list the Revolt palettes (+ "From the
+  wallpaper", + "Custom colour" with hyprpicker). With a non-live wallpaper they are greyed out and say that they work
+  only with `.lwall` wallpapers (the first ones in the picker) and that the colours now come from the wallpaper.
+  illogical-impulse's named schemes are switched off (`ColorSchemes.current` is always Material, `switchwall.sh`
+  ignores `namedScheme`); the Material style (tonal spot, expressive ...) stays.
+- **How:** `~/.config/revolt-os/palette.json` holds the palette and its seed; the patched `switchwall.sh` uses that
+  seed instead of the scene's frame whenever it colours a live scene. The shell reads the same file
+  (`services/RevoltPalette.qml`) and gets the list from `revolt palette list --json`.
+
+`revolt palette` (as your user):
+
+    revolt palette                 # chosen palette, whether it is in use, Material style
+    revolt palette list            # with colour swatches (* = chosen)
+    revolt palette nord            # = revolt palette set nord; also '#e0455a' or wallpaper
+    revolt palette pick            # a colour from the screen
+    revolt palette type scheme-expressive
+    revolt palette edit            # own palettes: ~/.config/revolt-os/palettes.conf (id|Name|#seed|#a #b #c)
+
+Built in: revolt, violet, gruvbox, gruvbox-red, catppuccin, rose-pine, dracula, nord, tokyo-night, kanagawa,
+everforest, solarized, crimson, emerald, amber, ocean. The first run takes over an accent colour set earlier in
+illogical-impulse (the dots' gruvbox -> the `gruvbox` palette). `revolt wpapermgr` only manages wallpapers.
+
+The patch is versioned: the applied copy is kept as `.revolt-integration.patch` in the config; `revolt wpapermgr
+integrate` replaces an older integration (also the first one, from its `*.orig` backups). The installer puts the patch
+in `/usr/share/revolt-os/` (newest; the wall-hunt package carries a copy too).
 
 ## illogical-impulse + end4-pC (GUI option only)
 

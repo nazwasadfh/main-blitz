@@ -794,6 +794,7 @@ EOF
     install -Dm755 /usr/local/bin/revolt "$MNT/usr/local/bin/revolt"
     install -Dm644 "$SHARE/dialogrc" "$MNT/usr/share/revolt-os/dialogrc"     # theme of `revolt rollback`'s menu
     install -Dm644 "$SHARE/nftables.conf" "$MNT/usr/share/revolt-os/nftables.conf"   # `revolt doctor` points to it
+    [[ -f $SHARE/revolt-end4pc.patch ]] && install -Dm644 "$SHARE/revolt-end4pc.patch" "$MNT/usr/share/revolt-os/revolt-end4pc.patch"
 
     # --- snapper (config name 'root', as revolt expects) + cleanup
     msg "Configuring snapper / grub-btrfs"
