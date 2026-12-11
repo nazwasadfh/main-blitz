@@ -1477,9 +1477,14 @@ wp_init() {
     WP_RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
     WP_SOCK=$WP_RUN/mpvpaper-wall-hunt.sock
     WP_LOG=$WP_RUN/revolt-wpapermgr.log
-    WP_QS=()   # quickshell configs with switchwall.sh: end4-pC (the one the dots run) first, then ii
+    WP_STATE_LOG=$HOME/.local/state/revolt-os/wpapermgr.log
+    # the quickshell config in use: end4-pC (what the dots start); ii only on a system without end4-pC
+    # (ii's files are still installed under end4-pC, but nothing runs them - no need to patch or report them)
+    WP_QS=()
     local d
-    for d in "$cfg/quickshell/end4-pC" "$cfg/quickshell/ii"; do [[ -f $d/scripts/colors/switchwall.sh ]] && WP_QS+=("$d"); done
+    for d in "$cfg/quickshell/end4-pC" "$cfg/quickshell/ii"; do
+        [[ -f $d/scripts/colors/switchwall.sh ]] && { WP_QS+=("$d"); break; }
+    done
 }
 wp_bin()     { command -v wall-hunt 2>/dev/null; }
 wp_patched() { grep -q 'is_live_scene' "$1/scripts/colors/switchwall.sh" 2>/dev/null; }
@@ -1541,8 +1546,8 @@ wp_write_restore() { # what Hyprland runs at login (the dots' execs.lua); switch
     mkdir -p "$WP_SCRIPTS"
     cat >"$WP_RESTORE" <<'SH'
 #!/bin/bash
-# Written by `revolt wpapermgr` - picking a wallpaper in the shell replaces this file.
-exec revolt wpapermgr restore
+# Written by `revolt wpapermgr` - picking a wallpaper in the shell replaces this file. (Log: ~/.local/state/revolt-os/wpapermgr.log)
+exec /usr/local/bin/revolt wpapermgr restore
 SH
     chmod 755 "$WP_RESTORE"
 }
@@ -1613,17 +1618,37 @@ wp_integrate() { # [--install] [--undo]
     return 0
 }
 
-wp_restore() { # Hyprland login: start the current wallpaper (first login: apply it through the shell once)
+wp_start_scene() {
+    pkill -f -9 mpvpaper 2>/dev/null
+    setsid -f wall-hunt daemon "$1" --ipc "$WP_SOCK" --accent-from-ii --replace >"$WP_RUN/wall-hunt.log" 2>&1
+}
+wp_shell_ready() { # the quickshell config answers its IPC (it is loaded, not just started)
+    local d=${WP_QS[0]:-}
+    [[ -n $d ]] || return 1
+    timeout 3 qs -c "$(basename "$d")" ipc show >/dev/null 2>&1 || timeout 3 qs -p "$d" ipc show >/dev/null 2>&1
+}
+wp_restore() { # Hyprland login: show the current wallpaper at once; first login: colours through the shell, once
     local cur; cur=$(wp_current)
-    if [[ -f $WP_FIRST ]]; then
-        local i; for i in $(seq 30); do pgrep -u "$(id -u)" -x 'qs|quickshell' >/dev/null && break; sleep 0.5; done
-        rm -f "$WP_FIRST"
-        # (in a subshell: if the shell's switcher fails, the scene is still started below)
-        [[ -n $cur && -f $cur ]] && ( wp_apply "$cur" ) && return 0
-    fi
+    mkdir -p "${WP_STATE_LOG%/*}"
+    echo "== $(date '+%F %T') restore: ${cur:-none}$([[ -f $WP_FIRST ]] && echo ' (first login)')" >>"$WP_STATE_LOG"
+    # 1) the scene right away - not after the shell (the first login used to wait for it and could show nothing)
     if [[ $(wp_kind "$cur") == scene && -f $cur ]] && have wall-hunt; then
-        pkill -f -9 mpvpaper 2>/dev/null
-        setsid -f wall-hunt daemon "$cur" --ipc "$WP_SOCK" --accent-from-ii --replace >"$WP_RUN/wall-hunt.log" 2>&1
+        wp_start_scene "$cur"; echo "   scene started" >>"$WP_STATE_LOG"
+    fi
+    # 2) first login: once the shell has LOADED, apply the wallpaper through its switchwall.sh (colours, lock screen,
+    #    restore script). In the background, so Hyprland's startup is not held up.
+    if [[ -f $WP_FIRST && -n $cur && -f $cur ]]; then
+        (
+            local i
+            for i in $(seq 40); do wp_shell_ready && break; sleep 1; done
+            sleep 2
+            if ( wp_apply "$cur" ) >>"$WP_STATE_LOG" 2>&1; then rm -f "$WP_FIRST"; echo "   first-login apply: ok" >>"$WP_STATE_LOG"
+            else
+                echo "   first-login apply FAILED (switchwall log: $WP_LOG) - tried again at the next login" >>"$WP_STATE_LOG"
+                [[ $(wp_kind "$cur") == scene ]] && ! wp_running && wp_start_scene "$cur"
+            fi
+        ) </dev/null >/dev/null 2>&1 &
+        disown
     fi
     return 0
 }
@@ -1745,6 +1770,152 @@ cmd_wpapermgr() {
         integrate|setup)    wp_integrate "$@" ;;
         help|-h|--help)     wp_usage ;;
         *)                  wp_usage; die "unknown: revolt wpapermgr $sub" ;;
+    esac
+}
+
+# ======================================================================== Hyprland plugins (revolt plugins)
+# hyprpm says "enabled" for a plugin it built, but Hyprland may still refuse to load it (built for another Hyprland,
+# or a plugin that does not support this Hyprland / renderer). Then every `plugin.<name>` key of the config is an
+# error. This shows, for each enabled plugin, whether the running Hyprland has it - and if not, Hyprland's own reason.
+pl_enabled() { # names hyprpm has enabled
+    hyprpm list 2>&1 | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | awk '
+        $1 == "│" && $2 == "Plugin" { n = $3; next }
+        n != "" && /enabled:/ { if ($0 ~ /enabled: *true/) print n; n = "" }'
+}
+pl_so() { find "/var/cache/hyprpm/$(id -un)" "$HOME/.local/share/hyprpm" -name "$1.so" -type f 2>/dev/null | head -1; }
+
+PL_MISSING_LIBS=()
+pl_lib_owner() { pacman -F -q "usr/lib/$1" 2>/dev/null | head -1; }   # needs the files database (pacman -Fy)
+pl_status() { # -> 0 when every enabled plugin is loaded
+    local name so out bad=0 lib own
+    PL_MISSING_LIBS=()
+    have hyprpm || die "hyprpm is not installed"
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || die "run this inside the Hyprland session"
+    local -a names; mapfile -t names < <(pl_enabled)
+    ((${#names[@]})) || { info "hyprpm has no enabled plugins"; return 0; }
+    msg "Hyprland plugins ($(hyprctl version -j 2>/dev/null | jq -r '.tag // .version // "?"' 2>/dev/null))"
+    for name in "${names[@]}"; do
+        so=$(pl_so "$name")
+        if [[ -z $so ]]; then warn "$name: enabled, but its .so is missing - revolt plugins fix"; bad=1; continue; fi
+        # loading an already loaded plugin is refused harmlessly; a missing one gets loaded now, or Hyprland says why not
+        out=$(hyprctl plugin load "$so" 2>&1)
+        case ${out,,} in
+            ok*)                     ok "$name: was not loaded - loaded now" ;;
+            *already*|*twice*)       info "$name: loaded" ;;
+            *"cannot open shared object file"*)
+                                     lib=$(sed -n 's/.*: \([^:]*\): cannot open shared object file.*/\1/p' <<<"$out")
+                                     warn "$name: NOT loaded - library $lib is missing"
+                                     PL_MISSING_LIBS+=("$lib")
+                                     own=$(pl_lib_owner "$lib")
+                                     if [[ -n $own ]]; then info "   it is in the package ${own#*/}: revolt plugins fix (installs it)"
+                                     else info "   revolt plugins fix   (finds the package with it, or rebuilds the plugin against what is installed)"; fi
+                                     bad=1 ;;
+            *header*|*abi*|*hash*|*version*)
+                                     warn "$name: NOT loaded - built for another Hyprland ($out)"
+                                     info "   fix: revolt plugins fix   (rebuilds the plugins for this Hyprland)"
+                                     [[ $name == hyprflow ]] && info "   still refused after that: revolt plugins force hyprflow"
+                                     bad=1 ;;
+            *renderer*)              warn "$name: NOT loaded - $out"
+                                     info "   this Hyprland draws with another renderer; the plugin cannot run here."
+                                     info "   until it is updated: hyprpm disable $name (and guard its settings, see below)"; bad=1 ;;
+            *)                       warn "$name: NOT loaded - ${out:-no reason given}"; bad=1 ;;
+        esac
+    done
+    if ((bad)); then
+        info "A plugin that is not loaded turns its 'plugin = { <name> = {...} }' settings into config errors."
+        info "Guard them in the config:  if hl.plugin.<name> then hl.config({ plugin = { <name> = { ... } } }) end"
+        info "(Hyprland reads the config again after a plugin loads, so the settings still apply.)"
+    fi
+    return "$bad"
+}
+
+# hyprflow refuses to load unless Hyprland's whole "API hash" matches what it was built with: the Hyprland commit PLUS
+# the minor versions of aquamarine/hyprutils/hyprgraphics/hyprcursor/hyprlang. On a distribution build those can differ
+# (or the commit reads "unknown") with no real ABI change - Hyprland itself does not check this, only hyprflow.
+# `force` builds hyprflow from a local copy that compares the Hyprland commit only (a really different Hyprland is
+# still refused) and has no hyprpm commit pins (so the patched source is what gets built).
+PL_HF_URL=https://github.com/sandwichfarm/hyprflow
+pl_force_hyprflow() {
+    local src=$HOME/.local/share/revolt-os/hyprpm-src/hyprflow
+    have git && have perl || die "git and perl are needed"
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || die "run this inside the Hyprland session (hyprpm asks the running Hyprland)"
+    msg "hyprflow: local copy with the relaxed ABI check"
+    rm -rf "$src"; mkdir -p "${src%/*}"
+    git clone -q --depth 1 "$PL_HF_URL" "$src" || die "cannot clone $PL_HF_URL"
+    perl -0pi -e 's{\Q    if (std::string(__hyprland_api_get_hash()) != __hyprland_api_get_client_hash())
+        throw std::runtime_error("hyprflow: headers do not match the running Hyprland ABI");\E}{    {
+        // Revolt (revolt plugins force hyprflow): compare the Hyprland commit, not the library versions after "_aq_"
+        // (a distribution build can differ there without an ABI change); a really different Hyprland is still refused.
+        const std::string server = __hyprland_api_get_hash(), client = __hyprland_api_get_client_hash();
+        const auto commit = [](const std::string &h) { return h.substr(0, h.find("_aq_")); };
+        if (server != client && commit(server) != commit(client) && commit(server) != "unknown" && commit(client) != "unknown")
+            throw std::runtime_error("hyprflow: built for another Hyprland (running " + server + ", built " + client + ")");
+    }}' "$src/src/main.cpp"
+    grep -q 'revolt plugins force hyprflow' "$src/src/main.cpp" || die "hyprflow's source changed - the check could not be relaxed (nothing was changed)"
+    perl -0pi -e 's/^commit_pins = \[.*?\n\]\n//ms' "$src/hyprpm.toml"
+    git -C "$src" -c user.name=revolt -c user.email=revolt@localhost commit -qam "Revolt: relaxed ABI check, no commit pins" \
+        || die "cannot commit the change"
+    pl_hf_swap "$src"
+}
+pl_unforce_hyprflow() {
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || die "run this inside the Hyprland session"
+    pl_hf_swap "$PL_HF_URL"
+    rm -rf "$HOME/.local/share/revolt-os/hyprpm-src/hyprflow"
+}
+pl_hf_swap() { # replace hyprpm's hyprflow repository with $1 (URL or local path), enable, load
+    hyprpm list 2>&1 | grep -q 'Plugin hyprflow' && { hyprpm remove hyprflow || hyprpm remove "$PL_HF_URL" || true; }
+    info "hyprpm add $1"
+    printf 'y\n' | hyprpm add "$1" || die "hyprpm could not build hyprflow (details: hyprpm -v add $1)"
+    hyprpm enable hyprflow || die "hyprpm enable hyprflow failed"
+    hyprpm reload -n >/dev/null 2>&1
+    pl_status
+}
+
+pl_fix() {
+    have revolt-hyprpm-setup || die "revolt-hyprpm-setup is missing"
+    local lib own; local -a pkgs=()
+    if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+        pl_status >/dev/null 2>&1 && { ok "every enabled plugin is loaded - nothing to fix"; return 0; }
+        # 1) libraries a plugin was linked against but which are missing now: install their packages, load again
+        if ((${#PL_MISSING_LIBS[@]})); then
+            msg "Missing libraries: ${PL_MISSING_LIBS[*]}"
+            sudo pacman -Fy >/dev/null || warn "cannot refresh pacman's file lists"
+            for lib in "${PL_MISSING_LIBS[@]}"; do
+                own=$(pl_lib_owner "$lib")
+                if [[ -n $own ]]; then info "$lib -> ${own#*/}"; pkgs+=("${own#*/}")
+                else warn "no package has $lib - the plugin is rebuilt against the installed libraries instead"; fi
+            done
+            if ((${#pkgs[@]})); then
+                sudo pacman -S --needed --noconfirm "${pkgs[@]}" || warn "could not install ${pkgs[*]}"
+                hyprpm reload -n >/dev/null 2>&1
+                pl_status >/dev/null 2>&1 && { pl_status; return 0; }
+            fi
+        fi
+    fi
+    # 2) rebuild the headers and every plugin for the installed Hyprland and its libraries
+    REVOLT_HYPRPM_FORCE=1 revolt-hyprpm-setup --update || warn "the rebuild reported problems (above)"
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && pl_status
+    return 0
+}
+
+cmd_plugins() {
+    local sub=${1:-status}; shift || true
+    ((EUID)) || die "run it as your user (hyprpm refuses root)"
+    case $sub in
+        status|list|ls) pl_status ;;
+        fix|rebuild)    pl_fix ;;
+        force)          [[ ${1:-} == hyprflow ]] || die "only hyprflow can be forced: revolt plugins force hyprflow"
+                        pl_force_hyprflow ;;
+        unforce)        [[ ${1:-} == hyprflow ]] || die "usage: revolt plugins unforce hyprflow"
+                        pl_unforce_hyprflow ;;
+        help|-h|--help) cat <<'USAGE'
+Usage: revolt plugins [status]          enabled hyprpm plugins: loaded in Hyprland or not, and Hyprland's reason
+       revolt plugins fix               rebuild the headers + plugins for the installed Hyprland, load them, check again
+       revolt plugins force hyprflow    hyprflow with a relaxed ABI check (Hyprland commit only, not library versions)
+       revolt plugins unforce hyprflow  back to the original hyprflow
+USAGE
+                        ;;
+        *) die "unknown: revolt plugins $sub (revolt plugins help)" ;;
     esac
 }
 
@@ -2251,6 +2422,7 @@ Commands:
   rollback                  pick a snapshot from a menu and make it the running system
   fw [open|close] PORT      firewall: open / close ports for incoming connections (revolt fw help)
   wpapermgr, wallpaper, wp  wallpapers: live wall-hunt scenes, images, palette (revolt wpapermgr help)
+  plugins                   Hyprland plugins: loaded or not and why; 'fix' rebuilds them (revolt plugins help)
   clean                     package cache, orphans, old @.broken-* subvolumes
   mirrors                   refresh / rank mirror lists
   pacnew                    list, diff and merge .pacnew/.pacsave files
@@ -2277,6 +2449,7 @@ main() {
         doctor|dr)                  cmd_doctor "$@" ;;
         fw|firewall|port|ports)     cmd_fw "$@" ;;
         wpapermgr|wallpaper|wall|wp) cmd_wpapermgr "$@" ;;
+        plugins|plugin|hyprpm)      cmd_plugins "$@" ;;
         rollback|rb)                snapshot_restore "$@" ;;
         clean)                      cmd_clean "$@" ;;
         mirrors)                    cmd_mirrors "$@" ;;

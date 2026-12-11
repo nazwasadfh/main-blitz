@@ -100,7 +100,9 @@ info "Hyprland $(Hyprland --version-json 2>/dev/null | python3 -c 'import json,s
 # ---- hyprpm
 failed=()
 msg "hyprpm update (Hyprland headers)"
-if ! hyprpm update; then
+# REVOLT_HYPRPM_FORCE=1 (revolt plugins fix): rebuild the plugins even when hyprpm thinks they are current
+upd=(update); [[ ${REVOLT_HYPRPM_FORCE:-0} == 1 ]] && upd=(update -f)
+if ! hyprpm "${upd[@]}"; then
     warn "hyprpm update failed - plugins cannot be built. Re-run later: revolt-hyprpm-setup"
     exit 1
 fi
@@ -147,6 +149,15 @@ fi
 if ((${#failed[@]})); then
     warn "failed: ${failed[*]}  - re-run: revolt-hyprpm-setup"
     exit 1
+fi
+# the libraries the built plugins link against (e.g. lua for hyprflow) must not disappear later as "orphans"
+# (revolt clean / pacman -Rns $(pacman -Qdtq)): mark their packages as explicitly installed
+mapfile -t libpkgs < <(find "/var/cache/hyprpm/$(id -un)" "$HOME/.local/share/hyprpm" -name '*.so' -type f -print0 2>/dev/null \
+    | xargs -0 -r ldd 2>/dev/null | awk '$2 == "=>" && $3 ~ /^\// { print $3 }' | sort -u \
+    | xargs -r pacman -Qoq 2>/dev/null | sort -u)
+if ((${#libpkgs[@]})); then
+    sudo -n pacman -D --asexplicit "${libpkgs[@]}" >/dev/null 2>&1 \
+        && info "kept as explicitly installed (plugin libraries): ${#libpkgs[@]} package(s)"
 fi
 mkdir -p "$HOME/.local/state/revolt" && date -Is >"$HOME/.local/state/revolt/hyprpm.ok"
 msg "Hyprland plugins ready (they load when Hyprland starts)"

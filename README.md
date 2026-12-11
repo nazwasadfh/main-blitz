@@ -147,10 +147,12 @@ an engraved eye that follows the cursor, blinks, reacts to clicks) on the GPU, a
   transparent background, Material You colours from a frame of the scene, lock screen / sidebar thumbnails, the pause
   button and pause-on-battery (mpv-style IPC), and the restore script at login.
 - **The installer** runs `revolt wpapermgr integrate --install` as the new user: scenes to
-  `~/.local/revolt-os/wallpapers-live`, the patch into `~/.config/quickshell/end4-pC` (and `ii` if it fits),
+  `~/.local/revolt-os/wallpapers-live`, the patch into `~/.config/quickshell/end4-pC` (the config the dots run; `ii` only
+  on a system without end4-pC),
   `eye-of-yhwh` + its frame in `config.json`, and `~/.config/hypr/custom/scripts/__restore_video_wallpaper.sh`
-  (the dots' `execs.lua` runs it). The first Hyprland login applies the scene once through the shell's
-  `switchwall.sh`, so the desktop colours come from it. Without wall-hunt (ISO built with `--no-prebuild`):
+  (the dots' `execs.lua` runs it). At login the scene starts at once; on the first login, as soon as the shell
+  answers its IPC, the scene is also applied once through the shell's `switchwall.sh`, so the desktop colours come
+  from it (retried at the next login if that fails). Log: `~/.local/state/revolt-os/wpapermgr.log`. Without wall-hunt (ISO built with `--no-prebuild`):
   `~/Photos/wall.jpg` from the dots.
 
 `revolt wpapermgr` (also `revolt wallpaper`, `revolt wp`; run as your user):
@@ -331,6 +333,21 @@ is collected for the final summary.
 - **CI.** `.github/workflows/ci.yml` regenerates `build-iso` and fails if it differs from the committed one, then runs syntax checks and shellcheck.
 
 ## Hyprland plugins (hyprpm)
+
+`revolt plugins` (in the Hyprland session, as your user) shows each plugin hyprpm has enabled and whether the running
+Hyprland really has it: it asks Hyprland to load the plugin's `.so` (a loaded one is refused harmlessly, a missing one
+gets loaded now or Hyprland prints why not - e.g. built for another Hyprland, or "requires the OpenGL renderer").
+`revolt plugins fix` rebuilds the headers and plugins for the installed Hyprland (`revolt-hyprpm-setup --update`) and
+checks again. A plugin that does not load turns its `plugin = { <name> = {...} }` settings into config errors; guard
+them with `if hl.plugin.<name> then hl.config({ plugin = { <name> = {...} } }) end` (Hyprland reads the config again
+after a plugin loads).
+
+`revolt plugins force hyprflow`: hyprflow (alone among the plugins) refuses to load unless Hyprland's whole API hash
+matches - the Hyprland commit plus the minor versions of aquamarine/hyprutils/hyprgraphics/hyprcursor/hyprlang, which a
+distribution build can differ in without any ABI change (Hyprland itself does not check this). `force` builds hyprflow
+from a local copy (`~/.local/share/revolt-os/hyprpm-src/hyprflow`) that compares the Hyprland commit only (a really
+different Hyprland is still refused) and has no hyprpm commit pins; `revolt plugins unforce hyprflow` goes back.
+hyprflow's source supports Hyprland 0.57.x (its 0.57 code path is chosen from the headers it is built against).
 
 With "Install graphical stuff", the plugins that the dots' `hypr/` config actually uses are installed and enabled
 (`usr/share/revolt-os/hyprpm-plugins.list`): **hyprflow**, **dynamic-cursors**, **hy3**, **hyprfocus** (from `hyprwm/hyprland-plugins`;
