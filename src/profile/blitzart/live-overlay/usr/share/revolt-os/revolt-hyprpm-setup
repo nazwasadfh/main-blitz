@@ -101,9 +101,22 @@ info "Hyprland $(Hyprland --version-json 2>/dev/null | python3 -c 'import json,s
 failed=()
 msg "hyprpm update (Hyprland headers)"
 # REVOLT_HYPRPM_FORCE=1 (revolt plugins fix): rebuild the plugins even when hyprpm thinks they are current
+# Every hyprpm run is verbose into a log: hyprpm prints only "Plugin X failed to build" - the compiler's error is only
+# in its -v output. On a failure the error lines are shown here (full log: ~/.local/state/revolt/hyprpm-build.log).
+BUILD_LOG=$HOME/.local/state/revolt/hyprpm-build.log
+mkdir -p "${BUILD_LOG%/*}"; echo "== $(date '+%F %T') revolt-hyprpm-setup $MODE" >>"$BUILD_LOG"
+hp() { # hyprpm with -v, output into the log; prints hyprpm's own (non-verbose-looking) lines
+    hyprpm -v "$@" 2>&1 | tee -a "$BUILD_LOG" | strip_ansi | grep -vE '^\[v\]|^\s*$' | grep -E '✔|✖|failed|error|built|updated|Plugin|headers|Cloning|added' || true
+    return "${PIPESTATUS[0]}"
+}
+build_errors() { # the compiler's errors from the log (last run)
+    awk '/^== /{buf=""} {buf = buf $0 "\n"} END {printf "%s", buf}' "$BUILD_LOG" | strip_ansi \
+        | grep -E 'error:|fatal error|undefined reference|Package .* was not found|No package .* found|not found' | sort -u | head -n 25
+}
 upd=(update); [[ ${REVOLT_HYPRPM_FORCE:-0} == 1 ]] && upd=(update -f)
-if ! hyprpm "${upd[@]}"; then
+if ! hp "${upd[@]}"; then
     warn "hyprpm update failed - plugins cannot be built. Re-run later: revolt-hyprpm-setup"
+    build_errors | sed 's/^/    /' >&2
     exit 1
 fi
 
@@ -119,7 +132,7 @@ if [[ $MODE == install ]]; then
             info "already added"
         else
             # hyprpm asks "Are you sure? [Y/n]" on stdin
-            if ! printf 'y\n' | hyprpm add "$url"; then
+            if ! printf 'y\n' | hp add "$url"; then
                 warn "could not add/build $name"; failed+=("$name"); continue
             fi
         fi
@@ -148,6 +161,13 @@ fi
 
 if ((${#failed[@]})); then
     warn "failed: ${failed[*]}  - re-run: revolt-hyprpm-setup"
+    errs=$(build_errors)
+    if [[ -n $errs ]]; then
+        warn "the build said (full log: $BUILD_LOG):"
+        sed 's/^/    /' <<<"$errs" >&2
+    else
+        info "build output: $BUILD_LOG"
+    fi
     exit 1
 fi
 # the libraries the built plugins link against (e.g. lua for hyprflow) must not disappear later as "orphans"

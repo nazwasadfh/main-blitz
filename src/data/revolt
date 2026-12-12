@@ -1844,21 +1844,32 @@ pl_enabled() { # names hyprpm has enabled
         $1 == "│" && $2 == "Plugin" { n = $3; next }
         n != "" && /enabled:/ { if ($0 ~ /enabled: *true/) print n; n = "" }'
 }
+pl_failed() { # names hyprpm could not build ("enabled: Plugin failed to build")
+    hyprpm list 2>&1 | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | awk '
+        $1 == "│" && $2 == "Plugin" { n = $3; next }
+        n != "" && /enabled:/ { if ($0 ~ /failed to build/) print n; n = "" }'
+}
 pl_so() { find "/var/cache/hyprpm/$(id -un)" "$HOME/.local/share/hyprpm" -name "$1.so" -type f 2>/dev/null | head -1; }
 
-PL_MISSING_LIBS=()
+PL_MISSING_LIBS=(); PL_BAD=()
 pl_lib_owner() { pacman -F -q "usr/lib/$1" 2>/dev/null | head -1; }   # needs the files database (pacman -Fy)
 pl_status() { # -> 0 when every enabled plugin is loaded
     local name so out bad=0 lib own
-    PL_MISSING_LIBS=()
+    PL_MISSING_LIBS=(); PL_BAD=()
     have hyprpm || die "hyprpm is not installed"
     [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || die "run this inside the Hyprland session"
-    local -a names; mapfile -t names < <(pl_enabled)
-    ((${#names[@]})) || { info "hyprpm has no enabled plugins"; return 0; }
+    local -a names failed; mapfile -t names < <(pl_enabled); mapfile -t failed < <(pl_failed)
+    for name in "${failed[@]}"; do
+        PL_BAD+=("$name")
+        warn "$name: hyprpm could not BUILD it"
+        info "   the compiler's error: revolt plugins fix (shows it), full log: ~/.local/state/revolt/hyprpm-build.log"
+        bad=1
+    done
+    ((${#names[@]})) || { ((${#failed[@]})) || info "hyprpm has no enabled plugins"; return "$bad"; }
     msg "Hyprland plugins ($(hyprctl version -j 2>/dev/null | jq -r '.tag // .version // "?"' 2>/dev/null))"
     for name in "${names[@]}"; do
         so=$(pl_so "$name")
-        if [[ -z $so ]]; then warn "$name: enabled, but its .so is missing - revolt plugins fix"; bad=1; continue; fi
+        if [[ -z $so ]]; then warn "$name: enabled, but its .so is missing - revolt plugins fix"; PL_BAD+=("$name"); bad=1; continue; fi
         # loading an already loaded plugin is refused harmlessly; a missing one gets loaded now, or Hyprland says why not
         out=$(hyprctl plugin load "$so" 2>&1)
         case ${out,,} in
@@ -1873,14 +1884,14 @@ pl_status() { # -> 0 when every enabled plugin is loaded
                                      else info "   revolt plugins fix   (finds the package with it, or rebuilds the plugin against what is installed)"; fi
                                      bad=1 ;;
             *header*|*abi*|*hash*|*version*)
-                                     warn "$name: NOT loaded - built for another Hyprland ($out)"
+                                     warn "$name: NOT loaded - built for another Hyprland ($out)"; PL_BAD+=("$name")
                                      info "   fix: revolt plugins fix   (rebuilds the plugins for this Hyprland)"
                                      [[ $name == hyprflow ]] && info "   still refused after that: revolt plugins force hyprflow"
                                      bad=1 ;;
             *renderer*)              warn "$name: NOT loaded - $out"
                                      info "   this Hyprland draws with another renderer; the plugin cannot run here."
                                      info "   until it is updated: hyprpm disable $name (and guard its settings, see below)"; bad=1 ;;
-            *)                       warn "$name: NOT loaded - ${out:-no reason given}"; bad=1 ;;
+            *)                       warn "$name: NOT loaded - ${out:-no reason given}"; PL_BAD+=("$name"); bad=1 ;;
         esac
     done
     if ((bad)); then
@@ -1956,8 +1967,26 @@ pl_fix() {
     fi
     # 2) rebuild the headers and every plugin for the installed Hyprland and its libraries
     REVOLT_HYPRPM_FORCE=1 revolt-hyprpm-setup --update || warn "the rebuild reported problems (above)"
-    if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then pl_status; return; fi
-    return 0
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || return 0
+    pl_status >/dev/null 2>&1 && { pl_status; return 0; }
+    # 3) still failing: hyprpm's copy of that plugin's repository can be stale (an old clone or commit pin that
+    #    `update` keeps) - remove the repository and add it again: a fresh clone, built from scratch
+    local name url n plist=/usr/local/share/revolt-os/hyprpm-plugins.list
+    local -a redo; mapfile -t redo < <(printf '%s\n' "${PL_BAD[@]}" | sort -u)
+    for name in "${redo[@]}"; do
+        url=$(awk -v n="$name" '$0 !~ /^#/ && $2 == n { print $1; exit }' "$plist" 2>/dev/null)
+        [[ -n $url ]] || { warn "$name: not in $plist - cannot re-add it"; continue; }
+        msg "$name: removing and adding its repository again ($url)"
+        n=$(basename "$url")
+        hyprpm remove "$url" >/dev/null 2>&1 || hyprpm remove "$n" >/dev/null 2>&1 || true
+        if printf 'y\n' | hyprpm add "$url"; then
+            hyprpm enable "$name" || warn "could not enable $name"
+        else
+            warn "$name: could not be added again (details: hyprpm -v add $url)"
+        fi
+    done
+    hyprpm reload -n >/dev/null 2>&1
+    pl_status
 }
 
 # ======================================================================== login jobs (revolt login)

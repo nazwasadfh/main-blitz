@@ -383,7 +383,10 @@ Hyprland really has it: it asks Hyprland to load the plugin's `.so` (a loaded on
 gets loaded now or Hyprland prints why not - e.g. built for another Hyprland, or "requires the OpenGL renderer").
 `revolt plugins fix`: a plugin linked against a library that is gone (e.g. hyprflow: `liblua5.4.so.5.4`) gets that
 library's package installed (`pacman -F`) and is loaded again; otherwise the headers and all plugins are rebuilt for the
-installed Hyprland (`revolt-hyprpm-setup --update`, `hyprpm update -f`) and checked again. `revolt-hyprpm-setup` marks
+installed Hyprland (`revolt-hyprpm-setup --update`, `hyprpm update -f`) and checked again; a plugin still failing
+then gets its repository removed and added again (`hyprpm remove` + `hyprpm add`: a fresh clone - hyprpm's old copy
+can be stale, that is what fixed hyprflow "Plugin failed to build"). hyprpm runs verbosely into
+`~/.local/state/revolt/hyprpm-build.log`; on a failure the compiler's error lines are shown. `revolt-hyprpm-setup` marks
 the packages of the plugins' libraries as explicitly installed, so cleaning orphans does not remove them.
 build-iso records those packages for the prebuilt plugins (hyprflow needs lua 5.4, which in the build chroot only came
 as a build dependency) in `hyprpm.info` and adds them to ii's package list, so they are on the ISO and get installed;
