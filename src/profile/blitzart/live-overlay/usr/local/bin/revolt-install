@@ -831,6 +831,9 @@ EOF
     install -Dm644 "$SHARE/dialogrc" "$MNT/usr/share/revolt-os/dialogrc"     # theme of `revolt rollback`'s menu
     install -Dm644 "$SHARE/nftables.conf" "$MNT/usr/share/revolt-os/nftables.conf"   # `revolt doctor` points to it
     [[ -f $SHARE/revolt-end4pc.patch ]] && install -Dm644 "$SHARE/revolt-end4pc.patch" "$MNT/usr/share/revolt-os/revolt-end4pc.patch"
+    if [[ -d $SHARE/palettes ]]; then   # Revolt palettes (revolt palette, the shell's settings)
+        install -d "$MNT/usr/share/revolt-os/palettes"; install -m644 "$SHARE"/palettes/*.json "$MNT/usr/share/revolt-os/palettes/"
+    fi
 
     # --- snapper (config name 'root', as revolt expects) + cleanup
     msg "Configuring snapper / grub-btrfs"

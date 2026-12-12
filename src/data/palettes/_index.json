@@ -1,0 +1,446 @@
+[
+ {
+  "id": "catppuccin",
+  "name": "Catppuccin",
+  "source": "https://github.com/catppuccin/palette (palette.json)",
+  "variants": [
+   {
+    "id": "catppuccin-latte",
+    "name": "Latte",
+    "mode": "light",
+    "preview": [
+     "#eff1f5",
+     "#8839ef",
+     "#1e66f5",
+     "#ea76cb",
+     "#4c4f69"
+    ]
+   },
+   {
+    "id": "catppuccin-frappe",
+    "name": "Frappé",
+    "mode": "dark",
+    "preview": [
+     "#303446",
+     "#ca9ee6",
+     "#8caaee",
+     "#f4b8e4",
+     "#c6d0f5"
+    ]
+   },
+   {
+    "id": "catppuccin-macchiato",
+    "name": "Macchiato",
+    "mode": "dark",
+    "preview": [
+     "#24273a",
+     "#c6a0f6",
+     "#8aadf4",
+     "#f5bde6",
+     "#cad3f5"
+    ]
+   },
+   {
+    "id": "catppuccin-mocha",
+    "name": "Mocha",
+    "mode": "dark",
+    "preview": [
+     "#1e1e2e",
+     "#cba6f7",
+     "#89b4fa",
+     "#f5c2e7",
+     "#cdd6f4"
+    ]
+   }
+  ],
+  "default": "catppuccin-mocha"
+ },
+ {
+  "id": "tokyonight",
+  "name": "Tokyo Night",
+  "source": "https://github.com/folke/tokyonight.nvim (extras/lua, extras/kitty)",
+  "variants": [
+   {
+    "id": "tokyonight-night",
+    "name": "Night",
+    "mode": "dark",
+    "preview": [
+     "#1a1b26",
+     "#7aa2f7",
+     "#7dcfff",
+     "#9d7cd8",
+     "#c0caf5"
+    ]
+   },
+   {
+    "id": "tokyonight-storm",
+    "name": "Storm",
+    "mode": "dark",
+    "preview": [
+     "#24283b",
+     "#7aa2f7",
+     "#7dcfff",
+     "#9d7cd8",
+     "#c0caf5"
+    ]
+   },
+   {
+    "id": "tokyonight-moon",
+    "name": "Moon",
+    "mode": "dark",
+    "preview": [
+     "#222436",
+     "#82aaff",
+     "#86e1fc",
+     "#fca7ea",
+     "#c8d3f5"
+    ]
+   },
+   {
+    "id": "tokyonight-day",
+    "name": "Day",
+    "mode": "light",
+    "preview": [
+     "#e1e2e7",
+     "#2e7de9",
+     "#007197",
+     "#7847bd",
+     "#3760bf"
+    ]
+   }
+  ],
+  "default": "tokyonight-night"
+ },
+ {
+  "id": "kanagawa",
+  "name": "Kanagawa",
+  "source": "https://github.com/rebelot/kanagawa.nvim (lua/kanagawa/colors.lua, extras/kitty)",
+  "variants": [
+   {
+    "id": "kanagawa-wave",
+    "name": "Wave",
+    "mode": "dark",
+    "preview": [
+     "#1f1f28",
+     "#7e9cd8",
+     "#957fb8",
+     "#e6c384",
+     "#dcd7ba"
+    ]
+   },
+   {
+    "id": "kanagawa-dragon",
+    "name": "Dragon",
+    "mode": "dark",
+    "preview": [
+     "#181616",
+     "#8ba4b0",
+     "#8992a7",
+     "#c4b28a",
+     "#c5c9c5"
+    ]
+   },
+   {
+    "id": "kanagawa-lotus",
+    "name": "Lotus",
+    "mode": "light",
+    "preview": [
+     "#f2ecbc",
+     "#4d699b",
+     "#624c83",
+     "#77713f",
+     "#545464"
+    ]
+   }
+  ],
+  "default": "kanagawa-wave"
+ },
+ {
+  "id": "rosepine",
+  "name": "Rosé Pine",
+  "source": "https://github.com/rose-pine/neovim (palette.lua), https://github.com/rose-pine/kitty",
+  "variants": [
+   {
+    "id": "rosepine-main",
+    "name": "Rosé Pine",
+    "mode": "dark",
+    "preview": [
+     "#191724",
+     "#c4a7e7",
+     "#ebbcba",
+     "#9ccfd8",
+     "#e0def4"
+    ]
+   },
+   {
+    "id": "rosepine-moon",
+    "name": "Moon",
+    "mode": "dark",
+    "preview": [
+     "#232136",
+     "#c4a7e7",
+     "#ea9a97",
+     "#9ccfd8",
+     "#e0def4"
+    ]
+   },
+   {
+    "id": "rosepine-dawn",
+    "name": "Dawn",
+    "mode": "light",
+    "preview": [
+     "#faf4ed",
+     "#907aa9",
+     "#d7827e",
+     "#56949f",
+     "#464261"
+    ]
+   }
+  ],
+  "default": "rosepine-main"
+ },
+ {
+  "id": "gruvbox",
+  "name": "Gruvbox",
+  "source": "https://github.com/morhetz/gruvbox (colors/gruvbox.vim)",
+  "variants": [
+   {
+    "id": "gruvbox-dark-hard",
+    "name": "Dark hard",
+    "mode": "dark",
+    "preview": [
+     "#1d2021",
+     "#fabd2f",
+     "#8ec07c",
+     "#83a598",
+     "#ebdbb2"
+    ]
+   },
+   {
+    "id": "gruvbox-dark-medium",
+    "name": "Dark medium",
+    "mode": "dark",
+    "preview": [
+     "#282828",
+     "#fabd2f",
+     "#8ec07c",
+     "#83a598",
+     "#ebdbb2"
+    ]
+   },
+   {
+    "id": "gruvbox-dark-soft",
+    "name": "Dark soft",
+    "mode": "dark",
+    "preview": [
+     "#32302f",
+     "#fabd2f",
+     "#8ec07c",
+     "#83a598",
+     "#ebdbb2"
+    ]
+   },
+   {
+    "id": "gruvbox-light-hard",
+    "name": "Light hard",
+    "mode": "light",
+    "preview": [
+     "#f9f5d7",
+     "#b57614",
+     "#427b58",
+     "#076678",
+     "#3c3836"
+    ]
+   },
+   {
+    "id": "gruvbox-light-medium",
+    "name": "Light medium",
+    "mode": "light",
+    "preview": [
+     "#fbf1c7",
+     "#b57614",
+     "#427b58",
+     "#076678",
+     "#3c3836"
+    ]
+   },
+   {
+    "id": "gruvbox-light-soft",
+    "name": "Light soft",
+    "mode": "light",
+    "preview": [
+     "#f2e5bc",
+     "#b57614",
+     "#427b58",
+     "#076678",
+     "#3c3836"
+    ]
+   }
+  ],
+  "default": "gruvbox-dark-medium"
+ },
+ {
+  "id": "everforest",
+  "name": "Everforest",
+  "source": "https://github.com/sainnhe/everforest (autoload/everforest.vim)",
+  "variants": [
+   {
+    "id": "everforest-dark-hard",
+    "name": "Dark hard",
+    "mode": "dark",
+    "preview": [
+     "#272e33",
+     "#a7c080",
+     "#83c092",
+     "#dbbc7f",
+     "#d3c6aa"
+    ]
+   },
+   {
+    "id": "everforest-dark-medium",
+    "name": "Dark medium",
+    "mode": "dark",
+    "preview": [
+     "#2d353b",
+     "#a7c080",
+     "#83c092",
+     "#dbbc7f",
+     "#d3c6aa"
+    ]
+   },
+   {
+    "id": "everforest-dark-soft",
+    "name": "Dark soft",
+    "mode": "dark",
+    "preview": [
+     "#333c43",
+     "#a7c080",
+     "#83c092",
+     "#dbbc7f",
+     "#d3c6aa"
+    ]
+   },
+   {
+    "id": "everforest-light-hard",
+    "name": "Light hard",
+    "mode": "light",
+    "preview": [
+     "#fffbef",
+     "#8da101",
+     "#35a77c",
+     "#dfa000",
+     "#5c6a72"
+    ]
+   },
+   {
+    "id": "everforest-light-medium",
+    "name": "Light medium",
+    "mode": "light",
+    "preview": [
+     "#fdf6e3",
+     "#8da101",
+     "#35a77c",
+     "#dfa000",
+     "#5c6a72"
+    ]
+   },
+   {
+    "id": "everforest-light-soft",
+    "name": "Light soft",
+    "mode": "light",
+    "preview": [
+     "#f3ead3",
+     "#8da101",
+     "#35a77c",
+     "#dfa000",
+     "#5c6a72"
+    ]
+   }
+  ],
+  "default": "everforest-dark-medium"
+ },
+ {
+  "id": "nord",
+  "name": "Nord",
+  "source": "https://github.com/nordtheme/nord (src/nord.css), https://github.com/nordtheme/alacritty",
+  "variants": [
+   {
+    "id": "nord-nord",
+    "name": "Nord",
+    "mode": "dark",
+    "preview": [
+     "#2e3440",
+     "#88c0d0",
+     "#81a1c1",
+     "#b48ead",
+     "#eceff4"
+    ]
+   }
+  ],
+  "default": "nord-nord"
+ },
+ {
+  "id": "dracula",
+  "name": "Dracula",
+  "source": "https://draculatheme.com/spec",
+  "variants": [
+   {
+    "id": "dracula-dracula",
+    "name": "Dracula",
+    "mode": "dark",
+    "preview": [
+     "#282a36",
+     "#bd93f9",
+     "#ff79c6",
+     "#8be9fd",
+     "#f8f8f2"
+    ]
+   },
+   {
+    "id": "dracula-alucard",
+    "name": "Alucard",
+    "mode": "light",
+    "preview": [
+     "#fffbeb",
+     "#644ac9",
+     "#a3144d",
+     "#036a96",
+     "#1f1f1f"
+    ]
+   }
+  ],
+  "default": "dracula-dracula"
+ },
+ {
+  "id": "solarized",
+  "name": "Solarized",
+  "source": "https://github.com/altercation/solarized (README)",
+  "variants": [
+   {
+    "id": "solarized-dark",
+    "name": "Dark",
+    "mode": "dark",
+    "preview": [
+     "#002b36",
+     "#268bd2",
+     "#2aa198",
+     "#b58900",
+     "#839496"
+    ]
+   },
+   {
+    "id": "solarized-light",
+    "name": "Light",
+    "mode": "light",
+    "preview": [
+     "#fdf6e3",
+     "#268bd2",
+     "#2aa198",
+     "#b58900",
+     "#657b83"
+    ]
+   }
+  ],
+  "default": "solarized-dark"
+ }
+]

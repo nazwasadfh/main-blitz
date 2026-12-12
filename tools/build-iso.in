@@ -968,6 +968,8 @@ stage_profile() {
     inline_common "$STAGE/profile/$PROFILE/live-overlay/usr/share/revolt-os/revolt-hyprpm-setup" "$sh/revolt-hyprpm-setup" 755
     # Revolt's end4-pC patch (live scenes + Revolt palettes in the settings): `revolt wpapermgr integrate` applies it
     install -Dm644 "$STAGE/data/wall-hunt/revolt-end4pc.patch" "$sh/revolt-end4pc.patch"
+    # Revolt palettes: the official theme palettes as illogical-impulse schemes (tools/make-palettes.py)
+    install -d "$sh/palettes"; install -m644 "$STAGE"/data/palettes/*.json "$sh/palettes/"
 
     # dots (fastfetch, eza, hypr, kitty, starship.toml, .zshrc, config.json = illogical-impulse settings)
     local d=$sh/dots item

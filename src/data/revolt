@@ -2167,52 +2167,56 @@ USAGE
 }
 
 # ======================================================================== colour palettes (revolt palette)
-# Revolt palettes replace illogical-impulse's own colour schemes (the shell's settings list these, through the
-# Revolt patch of end4-pC). A palette is a Material You seed colour: the shell, GTK/Qt apps, the terminal and the
-# live scene's accents are all built from it. It is used while the wallpaper is a live wall-hunt scene (.lwall);
-# with any other wallpaper the colours come from the wallpaper itself (the palette stays chosen for later).
-# State: ~/.config/revolt-os/palette.json  {"palette": "<id>|wallpaper|custom", "seed": "#rrggbb"}
-# Own palettes: ~/.config/revolt-os/palettes.conf, one per line:  id|Name|#seed|#preview1 #preview2 #preview3
-PAL_BUILTIN=(
-    "revolt|Revolt|#b43429|#b43429 #9f1218 #a060a8"
-    "violet|Violet|#9d7cd8|#9d7cd8 #7aa2f7 #bb9af7"
-    "gruvbox|Gruvbox|#d79921|#d79921 #cc241d #98971a"
-    "gruvbox-red|Gruvbox red|#cc241d|#cc241d #d79921 #689d6a"
-    "catppuccin|Catppuccin|#cba6f7|#cba6f7 #f5c2e7 #89b4fa"
-    "rose-pine|Rosé Pine|#c4a7e7|#c4a7e7 #ebbcba #31748f"
-    "dracula|Dracula|#bd93f9|#bd93f9 #ff79c6 #50fa7b"
-    "nord|Nord|#88c0d0|#88c0d0 #81a1c1 #a3be8c"
-    "tokyo-night|Tokyo Night|#7aa2f7|#7aa2f7 #bb9af7 #7dcfff"
-    "kanagawa|Kanagawa|#7e9cd8|#7e9cd8 #957fb8 #98bb6c"
-    "everforest|Everforest|#a7c080|#a7c080 #83c092 #dbbc7f"
-    "solarized|Solarized|#268bd2|#268bd2 #2aa198 #b58900"
-    "crimson|Crimson|#e0455a|#e0455a #b4304a #f08a5d"
-    "emerald|Emerald|#3ccf91|#3ccf91 #2a9d8f #8ae9c1"
-    "amber|Amber|#f5a524|#f5a524 #e76f51 #ffd166"
-    "ocean|Ocean|#3fa7d6|#3fa7d6 #2a6f97 #59cd90"
-)
+# Revolt palettes replace illogical-impulse's own colour schemes. They are the OFFICIAL palettes of the themes -
+# Catppuccin, Tokyo Night, Kanagawa, Rosé Pine, Gruvbox, Everforest, Nord, Dracula, Solarized - each family with its
+# variants (Catppuccin Latte / Frappé / Macchiato / Mocha, Gruvbox dark/light x hard/medium/soft ...). A variant is a
+# whole palette (backgrounds, text, accents, the 16 terminal colours), applied through the shell's named-scheme engine
+# - not one seed colour. Schemes: /usr/share/revolt-os/palettes/<family>-<variant>.json (+ _index.json), made by
+# tools/make-palettes.py from the upstream colours; own ones: ~/.config/revolt-os/palettes/<id>.json (same format).
+# A palette is used while the wallpaper is a live scene (.lwall); with an image or video the colours come from it.
+# Besides: "custom" (one seed colour, Material You) and "wallpaper" (colours from the wallpaper).
+# State: ~/.config/revolt-os/palette.json  {"palette": "<variant id>|custom|wallpaper", "scheme": "<variant id>",
+#                                          "mode": "dark|light", "seed": "#rrggbb"}
+PAL_SYS=${REVOLT_PALETTES_DIR:-/usr/share/revolt-os/palettes}
 pal_init() {
     wp_init
     PAL_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/revolt-os
     PAL_STATE=$PAL_DIR/palette.json
-    PAL_USER=$PAL_DIR/palettes.conf
+    PAL_USER=$PAL_DIR/palettes
 }
-pal_all() { # id|Name|#seed|preview...  (own palettes override built-in ones of the same id)
-    local l; declare -A seen=()
-    if [[ -f $PAL_USER ]]; then
-        while IFS= read -r l; do
-            [[ $l =~ ^[[:space:]]*(#|$) ]] && continue
-            [[ $l =~ ^[a-z0-9_-]+\|[^|]+\|#[A-Fa-f0-9]{6} ]] || continue
-            seen[${l%%|*}]=1; echo "$l"
-        done <"$PAL_USER"
-    fi
-    for l in "${PAL_BUILTIN[@]}"; do [[ -n ${seen[${l%%|*}]:-} ]] || echo "$l"; done
+pal_index() { cat "$PAL_SYS/_index.json" 2>/dev/null || echo '[]'; }
+pal_user_json() { # own schemes as one more family
+    local f
+    [[ -d $PAL_USER ]] || { echo null; return; }
+    for f in "$PAL_USER"/*.json; do
+        [[ -f $f ]] || continue
+        jq -c --arg id "$(basename "$f" .json)" '{id: $id, name: (.name // $id),
+            mode: (if (.dark != null) then "dark" else "light" end),
+            preview: [.dark.surface, (.dark.accents[.defaults.primary] // .dark.on_surface), (.dark.accents[.defaults.secondary] // .dark.on_surface),
+                      (.dark.accents[.defaults.tertiary] // .dark.on_surface), .dark.on_surface]}' "$f" 2>/dev/null
+    done | jq -s -c 'if length > 0 then {id: "own", name: "Own palettes", source: "~/.config/revolt-os/palettes", default: .[0].id, variants: .} else null end'
 }
-pal_get() { pal_all | awk -F'|' -v id="$1" '$1 == id { print; exit }'; }
+pal_families() { # index.json + own palettes
+    local own; own=$(pal_user_json)
+    if [[ $own == null || -z $own ]]; then pal_index; else pal_index | jq -c --argjson o "$own" '. + [$o]'; fi
+}
+pal_resolve() { # NAME [VARIANT] -> variant id (family id = its default variant; "catppuccin latte"; "catppuccin-latte"; own id)
+    local a=${1,,} v=${2:-}
+    v=${v,,}
+    pal_families | jq -r --arg a "$a" --arg v "$v" '
+        (map(.variants[]) | map(select(.id == $a or .id == ($a + "-" + $v)))[0].id) //
+        (map(select(.id == $a or (.name | ascii_downcase) == $a))[0] as $f
+            | if $f == null then empty
+              elif $v == "" then $f.default
+              else ($f.variants | map(select(.id == ($f.id + "-" + $v) or (.name | ascii_downcase) == $v
+                                            or (.name | ascii_downcase | gsub("[^a-z0-9]"; "")) == ($v | gsub("[^a-z0-9]"; ""))))[0].id) end) // empty'
+}
+pal_variant() { pal_families | jq -c --arg id "$1" 'map(. as $f | .variants[] | . + {family: $f.name, family_id: $f.id}) | map(select(.id == $id))[0] // empty'; }
 pal_state() { jq -r ".${1} // \"\"" "$PAL_STATE" 2>/dev/null; }
-pal_write() { # palette seed
+pal_write() { # palette scheme mode seed
     mkdir -p "$PAL_DIR"
-    jq -n --arg p "$1" --arg s "$2" '{palette: $p, seed: $s}' >"$PAL_STATE.tmp" && mv "$PAL_STATE.tmp" "$PAL_STATE"
+    jq -n --arg p "$1" --arg s "$2" --arg m "$3" --arg c "$4" '{palette: $p, scheme: $s, mode: $m, seed: $c}' >"$PAL_STATE.tmp" \
+        && mv "$PAL_STATE.tmp" "$PAL_STATE"
 }
 pal_clear_ii() { # illogical-impulse's own palette settings off: accent colour and named scheme (they would win)
     [[ -f $WP_CONF ]] || return 0
@@ -2221,18 +2225,25 @@ pal_clear_ii() { # illogical-impulse's own palette settings off: accent colour a
         | .appearance.palette.namedSchemePrimary = "" | .appearance.palette.namedSchemeSecondary = ""' "$WP_CONF" >"$t" \
         && cat "$t" >"$WP_CONF"; rm -f "$t"
 }
-pal_migrate() { # first use: take over the accent colour set in illogical-impulse (e.g. by the dots / wall-hunt-palette)
-    [[ -f $PAL_STATE ]] && return 0
-    local acc id="" l
-    acc=$(jq -r '.appearance.palette.accentColor // ""' "$WP_CONF" 2>/dev/null)
+pal_migrate() { # first use, or a state from the seed-colour palettes: move to the official palettes
+    local p s id
+    if [[ -f $PAL_STATE ]]; then
+        p=$(pal_state palette); s=$(pal_state scheme)
+        case $p in wallpaper|custom|"") return 0 ;; esac
+        [[ -n $s ]] && return 0
+        # older state ("gruvbox", "nord" ... with only a seed colour): the family's default variant
+        id=$(pal_resolve "${p%%-*}")
+        if [[ -n $id ]]; then pal_write "$id" "$id" "$(pal_variant "$id" | jq -r .mode)" ""
+        else pal_write custom "" "" "$(pal_state seed)"; fi
+        return 0
+    fi
+    local acc; acc=$(jq -r '.appearance.palette.accentColor // ""' "$WP_CONF" 2>/dev/null)
     if [[ $acc =~ ^#?[A-Fa-f0-9]{6}$ ]]; then
-        acc="#${acc#\#}"
-        while IFS= read -r l; do
-            IFS='|' read -r -a f <<<"$l"; [[ ${f[2],,} == "${acc,,}" ]] && { id=${f[0]}; break; }
-        done < <(pal_all)
-        pal_write "${id:-custom}" "$acc"
+        # the dots' accent colour: Gruvbox's yellow -> the Gruvbox palette, anything else -> custom seed
+        if [[ ${acc,,} == "#d79921" || ${acc,,} == d79921 ]]; then id=gruvbox-dark-medium; pal_write "$id" "$id" dark ""
+        else pal_write custom "" "" "#${acc#\#}"; fi
     else
-        pal_write wallpaper ""
+        pal_write wallpaper "" "" ""
     fi
     pal_clear_ii
 }
@@ -2250,72 +2261,86 @@ pal_apply() { # regenerate the colours (shell's switchwall.sh, colours only) - o
     fi
     ok "colours updated"
 }
-pal_set() {
-    local a=$1 l f
+pal_set() { # NAME [VARIANT] | '#hex' | wallpaper
+    local a=${1:-} id v
     case $a in
-        wallpaper|"") pal_write wallpaper ""; pal_clear_ii; ok "palette: from the wallpaper" ;;
-        \#*|[0-9a-fA-F]*)
-            if [[ $a =~ ^#?[A-Fa-f0-9]{6}$ ]]; then pal_write custom "#${a#\#}"; pal_clear_ii; ok "palette: custom #${a#\#}"
-            else l=$(pal_get "$a"); [[ -n $l ]] || die "unknown palette: $a (revolt palette list)"
-                 IFS='|' read -r -a f <<<"$l"; pal_write "${f[0]}" "${f[2]}"; pal_clear_ii; ok "palette: ${f[1]}"; fi ;;
-        *)  l=$(pal_get "$a"); [[ -n $l ]] || die "unknown palette: $a (revolt palette list)"
-            IFS='|' read -r -a f <<<"$l"; pal_write "${f[0]}" "${f[2]}"; pal_clear_ii; ok "palette: ${f[1]} (${f[2]})" ;;
+        wallpaper|"") pal_write wallpaper "" "" ""; pal_clear_ii; ok "palette: from the wallpaper" ;;
+        *)
+            if [[ $a =~ ^#?[A-Fa-f0-9]{6}$ ]] && [[ -z $(pal_resolve "$a") ]]; then
+                pal_write custom "" "" "#${a#\#}"; pal_clear_ii; ok "palette: custom #${a#\#} (Material You from one colour)"
+            else
+                id=$(pal_resolve "$a" "${2:-}")
+                [[ -n $id ]] || die "unknown palette: $a${2:+ $2} (revolt palette list)"
+                v=$(pal_variant "$id")
+                pal_write "$id" "$id" "$(jq -r .mode <<<"$v")" ""; pal_clear_ii
+                ok "palette: $(jq -r '.name as $n | if (.family | endswith($n)) then .family else .family + " " + $n end' <<<"$v") ($(jq -r .mode <<<"$v"))"
+            fi ;;
     esac
     pal_apply
 }
+pal_swatch() { local h=${1#\#}; printf '\e[48;2;%d;%d;%dm  \e[0m' "0x${h:0:2}" "0x${h:2:2}" "0x${h:4:2}"; }
 pal_list() {
-    local l cur; cur=$(pal_state palette)
+    local cur fams; cur=$(pal_state palette); fams=$(pal_families)
     if [[ ${1:-} == --json ]]; then
-        pal_all | jq -R -s -c 'split("\n") | map(select(length > 0) | split("|")
-            | {id: .[0], name: .[1], seed: .[2], preview: ((.[3] // .[2]) | split(" ") | map(select(length > 0)))})'
+        jq -c --arg cur "$cur" --arg seed "$(pal_state seed)" '{current: $cur, seed: $seed, families: .}' <<<"$fams"
         return 0
     fi
-    while IFS='|' read -r id name seed _; do
-        local h=${seed#\#}
-        printf '  %s \e[48;2;%d;%d;%dm    \e[0m  %-13s %-14s %s\n' "$([[ $id == "$cur" ]] && echo '*' || echo ' ')" \
-            "0x${h:0:2}" "0x${h:2:2}" "0x${h:4:2}" "$id" "$name" "$seed"
-    done < <(pal_all)
-    printf '  %s        %-13s colours from the wallpaper\n' "$([[ $cur == wallpaper ]] && echo '*' || echo ' ')" wallpaper
-    [[ $cur == custom ]] && printf '  *        %-13s %s\n' custom "$(pal_state seed)"
+    local fid fname n i vid vname mode prev
+    while IFS=$'\t' read -r fid fname n; do
+        printf '\e[1m%s\e[0m  (revolt palette %s)\n' "$fname" "$fid"
+        for ((i = 0; i < n; i++)); do
+            IFS=$'\t' read -r vid vname mode prev < <(jq -r --arg f "$fid" --argjson i "$i" '.[] | select(.id == $f) | .variants[$i]
+                | [.id, .name, .mode, (.preview | join(" "))] | @tsv' <<<"$fams")
+            printf '  %s ' "$([[ $vid == "$cur" ]] && echo '*' || echo ' ')"
+            for h in $prev; do pal_swatch "$h"; done
+            printf '  %-22s %-6s %s\n' "$vname" "$mode" "$vid"
+        done
+    done < <(jq -r '.[] | [.id, .name, (.variants | length)] | @tsv' <<<"$fams")
+    printf '\e[1mOther\e[0m\n  %s %-30s colours from the wallpaper (revolt palette wallpaper)\n' "$([[ $cur == wallpaper ]] && echo '*' || echo ' ')" "wallpaper"
+    printf '  %s %-30s %s\n' "$([[ $cur == custom ]] && echo '*' || echo ' ')" "custom" "$( [[ $cur == custom ]] && pal_state seed || echo "one colour: revolt palette '#e0455a' / pick")"
     return 0
 }
 pal_status() {
-    local p s; p=$(pal_state palette); s=$(pal_state seed)
+    local p v; p=$(pal_state palette)
     msg "Revolt palette"
     case $p in
         wallpaper|"") info "palette: from the wallpaper" ;;
-        custom)       info "palette: custom $s" ;;
-        *)            info "palette: $(pal_get "$p" | cut -d'|' -f2) ($s)" ;;
+        custom)       info "palette: custom $(pal_state seed) (Material You from one colour)" ;;
+        *)            v=$(pal_variant "$p"); info "palette: $(jq -r '(.name as $n | if (.family | endswith($n)) then .family else .family + " " + $n end) + " (" + .mode + ")"' <<<"$v" 2>/dev/null || echo "$p")" ;;
     esac
     if pal_live; then info "in use: yes (the wallpaper is a live scene)"
     else info "in use: no - the wallpaper is not a live scene (.lwall), colours come from the wallpaper"; fi
-    info "Material style: $(jq -r '.appearance.palette.type // "auto"' "$WP_CONF" 2>/dev/null)"
+    [[ $p == custom || $p == wallpaper ]] && info "Material style: $(jq -r '.appearance.palette.type // "auto"' "$WP_CONF" 2>/dev/null)"
+    return 0
 }
 pal_usage() {
     cat <<'USAGE'
-Usage: revolt palette [status]           the palette, and whether it is in use
-       revolt palette list [--json]      the palettes (* = chosen)
-       revolt palette set NAME           a palette: revolt, gruvbox, nord ... | '#e0455a' | wallpaper
-       revolt palette NAME               the same
-       revolt palette pick               pick a colour on the screen (hyprpicker)
-       revolt palette type TYPE          Material style: auto, scheme-tonal-spot, scheme-content, scheme-expressive,
-                                         scheme-fidelity, scheme-fruit-salad, scheme-monochrome, scheme-neutral, scheme-rainbow
-       revolt palette edit               own palettes (~/.config/revolt-os/palettes.conf)
+Usage: revolt palette [status]              the palette, and whether it is in use
+       revolt palette list [--json]         families and their variants (* = chosen), with colour swatches
+       revolt palette FAMILY [VARIANT]      e.g.  nord | catppuccin | catppuccin latte | gruvbox light-soft | rosepine dawn
+       revolt palette set ID                the same with a variant id: catppuccin-macchiato, tokyonight-storm ...
+       revolt palette '#e0455a' | pick      custom: Material You from one colour (pick: from the screen, hyprpicker)
+       revolt palette wallpaper             colours from the wallpaper
+       revolt palette type TYPE             Material style for custom / wallpaper colours: auto, scheme-tonal-spot,
+                                            scheme-content, scheme-expressive, scheme-fidelity, scheme-fruit-salad,
+                                            scheme-monochrome, scheme-neutral, scheme-rainbow
+       revolt palette edit                  own palettes: ~/.config/revolt-os/palettes/<id>.json
 
-A palette colours the shell, the apps, the terminal and the live scene while the wallpaper is a live scene (.lwall,
-the first ones in the wallpaper picker). With an image or video wallpaper the colours come from the wallpaper.
-The shell's settings list the same palettes. Wallpapers themselves: revolt wpapermgr.
+The palettes are the official ones of Catppuccin, Tokyo Night, Kanagawa, Rosé Pine, Gruvbox, Everforest, Nord, Dracula
+and Solarized: backgrounds, text, accents and terminal colours of each variant - used while the wallpaper is a live
+scene (.lwall, the first ones in the wallpaper picker). The shell's settings list the same palettes.
 USAGE
 }
 cmd_palette() {
     local sub=${1:-status}; shift || true
     ((EUID)) || die "run it as your user, not as root (it manages your desktop)"
     pal_init
+    [[ -f $PAL_SYS/_index.json ]] || warn "the palettes are missing ($PAL_SYS)"
     pal_migrate
     case $sub in
         status|st)      pal_status ;;
         list|ls)        pal_list "$@" ;;
-        set|use)        (($#)) || die "which one? revolt palette list"; pal_set "$1" ;;
+        set|use)        (($#)) || die "which one? revolt palette list"; pal_set "$@" ;;
         pick)           have hyprpicker || die "hyprpicker is not installed"
                         local c; c=$(hyprpicker --no-fancy 2>/dev/null) || die "no colour picked"; pal_set "$c" ;;
         type)           (($#)) || die "which type? revolt palette help"
@@ -2323,17 +2348,15 @@ cmd_palette() {
                         local t; t=$(mktemp); jq --arg t "$1" '.appearance.palette.type = $t' "$WP_CONF" >"$t" && cat "$t" >"$WP_CONF"; rm -f "$t"
                         ok "Material style: $1"; pal_apply ;;
         apply)          pal_apply ;;
-        edit)           mkdir -p "$PAL_DIR"
-                        [[ -f $PAL_USER ]] || cat >"$PAL_USER" <<'CONF'
-# Own Revolt palettes - one per line:  id|Name|#seed|#preview1 #preview2 #preview3
-# The seed is the colour Material You builds the whole palette from; the preview colours are only for the list.
-# An id of a built-in palette (revolt, gruvbox, nord ...) replaces it. After editing: Reload in the shell's settings.
-#
-# blood|Blood moon|#8a0303|#8a0303 #c41e3a #2b2b2b
-CONF
-                        if [[ -t 0 ]]; then "${EDITOR:-nano}" "$PAL_USER"; else xdg-open "$PAL_USER" >/dev/null 2>&1 & fi ;;
+        edit)           mkdir -p "$PAL_USER"
+                        local f=$PAL_USER/my-palette.json
+                        if [[ ! -f $f && -f $PAL_SYS/nord-nord.json ]]; then
+                            jq '.name = "My palette" | del(._source)' "$PAL_SYS/nord-nord.json" >"$f"
+                            info "a copy of Nord to start from: $f (format: illogical-impulse named schemes; the file name is the id)"
+                        fi
+                        if [[ -t 0 ]]; then "${EDITOR:-nano}" "$f"; else xdg-open "$PAL_USER" >/dev/null 2>&1 & fi ;;
         help|-h|--help) pal_usage ;;
-        *)              pal_set "$sub" ;;
+        *)              pal_set "$sub" "$@" ;;
     esac
 }
 

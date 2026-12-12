@@ -732,19 +732,23 @@ index 0000000..99da65b
 +    }
 +}
 diff --git a/modules/ii/settings/DashboardSchemeCard.qml b/modules/ii/settings/DashboardSchemeCard.qml
-index f3c3462..1335df7 100644
+index f3c3462..bda4b22 100644
 --- a/modules/ii/settings/DashboardSchemeCard.qml
 +++ b/modules/ii/settings/DashboardSchemeCard.qml
-@@ -9,62 +9,21 @@ import qs.modules.common.widgets
+@@ -9,62 +9,53 @@ import qs.modules.common.widgets
  DashboardCard {
      id: root
  
 -    readonly property string modeKey: Appearance.m3colors.darkmode ? "dark" : "light"
 -    readonly property var options: ColorSchemes.schemeOptions()
-+    // Revolt patch: Revolt palettes (revolt palette) instead of illogical-impulse's colour schemes.
-+    // They apply while the wallpaper is a live scene (.lwall); otherwise the card is greyed out and says so.
-+    readonly property var options: RevoltPalette.options()
++    // Revolt patch: Revolt palettes (revolt palette) instead of illogical-impulse's colour schemes - the official
++    // palettes of the themes. A family tile (Nord, Catppuccin ...) opens into its variants (Latte, Frappé, Macchiato,
++    // Mocha ...); a variant tile applies that palette. They apply while the wallpaper is a live scene (.lwall);
++    // otherwise the card is greyed out and says so.
 +    readonly property bool usable: RevoltPalette.live
++    property string openFamily: ""      // the family whose variants are shown; "" = the families
++    readonly property var family: RevoltPalette.families.find(f => f.id === root.openFamily) ?? null
++    readonly property var options: root.family ? root.variantTiles() : root.familyTiles()
  
      tint: Appearance.colors.colLayer1
  
@@ -786,10 +790,37 @@ index f3c3462..1335df7 100644
 -                    Qt.callLater(() => ColorSchemes.setAccent(accentRow.slot, value, false));
 -                }
 -            }
--        }
-+    function dotsFor(option) {
-+        if (option.value === "") return ColorSchemes.materialPreview().slice(0, 3).map(o => o.color);
-+        return option.preview ?? [];
++    function familyTiles() {
++        const list = [{ kind: "wallpaper", value: "", displayName: Translation.tr("From the wallpaper"), sub: Translation.tr("Material You"),
++                        dots: ColorSchemes.materialPreview().slice(0, 3).map(o => o.color) }];
++        for (const f of RevoltPalette.families) {
++            const def = f.variants.find(v => v.id === f.default) ?? f.variants[0];
++            list.push({ kind: "family", value: f.id, displayName: f.name,
++                        sub: f.variants.length === 1 ? Translation.tr("1 palette") : Translation.tr("%1 palettes").arg(f.variants.length),
++                        dots: (def?.preview ?? []).slice(0, 4) });
+         }
++        list.push({ kind: "custom", value: "custom", displayName: RevoltPalette.current === "custom" ? RevoltPalette.seed : Translation.tr("Custom colour"),
++                    sub: Translation.tr("pick on screen"), dots: RevoltPalette.current === "custom" && RevoltPalette.seed ? [RevoltPalette.seed] : [] });
++        return list;
++    }
++    function variantTiles() {
++        const list = [{ kind: "back", value: "", displayName: root.family.name, sub: Translation.tr("all palettes"), dots: [] }];
++        for (const v of root.family.variants)
++            list.push({ kind: "variant", value: v.id, displayName: v.name, sub: v.mode === "light" ? Translation.tr("light") : Translation.tr("dark"),
++                        dots: (v.preview ?? []).slice(0, 4) });
++        return list;
++    }
++    function isSelected(o) {
++        if (!root.usable) return false;
++        if (o.kind === "family") return RevoltPalette.currentFamily?.id === o.value;
++        if (o.kind === "variant" || o.kind === "custom" || o.kind === "wallpaper") return RevoltPalette.current === o.value;
++        return false;
++    }
++    function activate(o) {
++        if (o.kind === "family") { root.openFamily = o.value; Qt.callLater(() => { chipsFlick.contentX = 0; root.revealSelected(); }); }
++        else if (o.kind === "back") { root.openFamily = ""; Qt.callLater(root.revealSelected); }
++        else if (o.kind === "custom") RevoltPalette.pickCustom();
++        else RevoltPalette.set(o.value);
      }
  
      readonly property real tileWidth: 118
@@ -805,24 +836,24 @@ index f3c3462..1335df7 100644
      function scrollBy(delta) {
          const maxX = Math.max(0, chipsFlick.contentWidth - chipsFlick.width);
          chipsFlick.contentX = Math.max(0, Math.min(maxX, chipsFlick.contentX + delta));
-@@ -84,8 +43,9 @@ DashboardCard {
+@@ -84,8 +75,9 @@ DashboardCard {
      Component.onCompleted: Qt.callLater(revealSelected)
  
      Connections {
 -        target: ColorSchemes
 -        function onSchemesChanged() { Qt.callLater(root.revealSelected) }
 +        target: RevoltPalette
-+        function onPalettesChanged() { Qt.callLater(root.revealSelected) }
++        function onFamiliesChanged() { Qt.callLater(root.revealSelected) }
 +        function onCurrentChanged() { Qt.callLater(root.revealSelected) }
      }
  
      ColumnLayout {
-@@ -112,13 +72,13 @@ DashboardCard {
+@@ -112,13 +104,13 @@ DashboardCard {
                  spacing: 0
  
                  StyledText {
 -                    text: Translation.tr("Color scheme")
-+                    text: Translation.tr("Revolt palette")
++                    text: root.family ? Translation.tr("Revolt palette") + "  ·  " + root.family.name : Translation.tr("Revolt palette")
                      font.pixelSize: Appearance.font.pixelSize.larger
                      font.weight: Font.DemiBold
                      color: Appearance.colors.colOnLayer1
@@ -833,7 +864,7 @@ index f3c3462..1335df7 100644
                      font.pixelSize: Appearance.font.pixelSize.smaller
                      color: Appearance.colors.colSubtext
                  }
-@@ -130,19 +90,21 @@ DashboardCard {
+@@ -130,19 +122,21 @@ DashboardCard {
                  implicitHeight: 36
                  horizontalPadding: 14
                  buttonRadius: 18
@@ -858,7 +889,7 @@ index f3c3462..1335df7 100644
                          font.pixelSize: Appearance.font.pixelSize.small
                          color: Appearance.colors.colOnSecondaryContainer
                      }
-@@ -150,10 +112,36 @@ DashboardCard {
+@@ -150,10 +144,36 @@ DashboardCard {
              }
          }
  
@@ -895,7 +926,7 @@ index f3c3462..1335df7 100644
  
              Flickable {
                  id: chipsFlick
-@@ -181,17 +169,11 @@ DashboardCard {
+@@ -181,17 +201,11 @@ DashboardCard {
                              id: tile
                              required property var modelData
  
@@ -911,17 +942,18 @@ index f3c3462..1335df7 100644
 -                            readonly property color textColor: modelData.value === "" ? Appearance.colors.colOnSecondaryContainer
 -                                : (palette.on_surface ?? Appearance.colors.colOnSecondaryContainer)
 +                            // with a non-live wallpaper nothing is selected: the colours come from the wallpaper
-+                            readonly property bool selected: root.usable && RevoltPalette.current === modelData.value
-+                            readonly property var dots: root.dotsFor(modelData)
++                            readonly property bool selected: root.isSelected(modelData)
++                            readonly property var dots: modelData.dots ?? []
 +                            readonly property color surfaceColor: Appearance.colors.colSecondaryContainer
 +                            readonly property color textColor: Appearance.colors.colOnSecondaryContainer
  
                              width: root.tileWidth
                              height: tiles.height
-@@ -204,18 +186,7 @@ DashboardCard {
+@@ -203,19 +217,8 @@ DashboardCard {
+                             colBackgroundHover: Qt.lighter(surfaceColor, 1.1)
                              colRipple: Qt.rgba(1, 1, 1, 0.25)
                              downAction: () => {
-                                 const value = modelData.value;
+-                                const value = modelData.value;
 -                                Qt.callLater(() => ColorSchemes.setScheme(value, false));
 -                            }
 -
@@ -934,11 +966,58 @@ index f3c3462..1335df7 100644
 -                                        tile.palette = {};
 -                                    }
 -                                }
-+                                Qt.callLater(() => RevoltPalette.set(value));
++                                const o = modelData;
++                                Qt.callLater(() => root.activate(o));
                              }
  
                              contentItem: ColumnLayout {
-@@ -339,20 +310,5 @@ DashboardCard {
+@@ -248,13 +251,40 @@ DashboardCard {
+                                     Layout.bottomMargin: 2
+                                     spacing: 4
+ 
+-                                    StyledText {
++                                    MaterialSymbol {
++                                        visible: tile.modelData.kind === "back"
++                                        text: "arrow_back"
++                                        iconSize: 18
++                                        color: tile.textColor
++                                    }
++
++                                    ColumnLayout {
+                                         Layout.fillWidth: true
+-                                        text: tile.modelData.displayName
+-                                        font.pixelSize: Appearance.font.pixelSize.small
+-                                        font.weight: tile.selected ? Font.DemiBold : Font.Normal
++                                        spacing: -2
++                                        StyledText {
++                                            Layout.fillWidth: true
++                                            text: tile.modelData.displayName
++                                            font.pixelSize: Appearance.font.pixelSize.small
++                                            font.weight: tile.selected ? Font.DemiBold : Font.Normal
++                                            color: tile.textColor
++                                            elide: Text.ElideRight
++                                        }
++                                        StyledText {
++                                            Layout.fillWidth: true
++                                            visible: (tile.modelData.sub ?? "") !== ""
++                                            text: tile.modelData.sub ?? ""
++                                            font.pixelSize: Appearance.font.pixelSize.smallest
++                                            color: tile.textColor
++                                            opacity: 0.7
++                                            elide: Text.ElideRight
++                                        }
++                                    }
++
++                                    MaterialSymbol {
++                                        visible: tile.modelData.kind === "family" && !tile.selected
++                                        text: "chevron_right"
++                                        iconSize: 18
+                                         color: tile.textColor
+-                                        elide: Text.ElideRight
+                                     }
+ 
+                                     MaterialSymbol {
+@@ -339,20 +369,5 @@ DashboardCard {
              }
          }
  
@@ -1024,7 +1103,7 @@ index 7a7e1aa..30cf691 100644
              page: Translation.tr("Bar"), title: Translation.tr("AI Usage"), icon: "neurology", requires: "aiUsage", cards: [
                  { type: "toggle", key: "bar:Claude Code", title: Translation.tr("Claude Code"), icon: "terminal", kw: "ai usage provider anthropic enable disable" },
 diff --git a/modules/ii/settings/DashboardSettingsPage.qml b/modules/ii/settings/DashboardSettingsPage.qml
-index 620230e..f3540bb 100644
+index 620230e..146195d 100644
 --- a/modules/ii/settings/DashboardSettingsPage.qml
 +++ b/modules/ii/settings/DashboardSettingsPage.qml
 @@ -32,6 +32,8 @@ Item {
@@ -1058,10 +1137,13 @@ index 620230e..f3540bb 100644
  
      readonly property var railDimmed: {
          const dim = {};
-@@ -81,6 +88,11 @@ Item {
+@@ -80,7 +87,13 @@ Item {
+ 
      function baseSpan(type) {
          if (type === "style") return [2, 2];
-         if (type === "schemes" || type === "barpos") return [2, 2];
+-        if (type === "schemes" || type === "barpos") return [2, 2];
++        if (type === "schemes") return [4, 2];   // Revolt patch: the palette families and their variants need the width
++        if (type === "barpos") return [2, 2];
 +        if (type === "rvwall") return [2, 2];
 +        if (type === "rvhealth") return [4, 2];
 +        if (type === "rvinfo") return [4, 1];
@@ -1070,7 +1152,7 @@ index 620230e..f3540bb 100644
          if (type === "weathermap") return [4, 2];
          if (type === "webapps") return [4, 3];
          if (type === "batterystyle") return [4, 2];
-@@ -102,9 +114,7 @@ Item {
+@@ -102,9 +115,7 @@ Item {
          { id: "hero:glass", type: "toggle", key: "interface:Glassy UI", title: Translation.tr("Glassy UI"), icon: "water_drop", section: Translation.tr("Interface"), kw: "glassy ui liquid glass frosted blur translucent ui panels bar sidebars dock widgets" },
          { id: "hero:collage", type: "toggle", key: "desktop:Collage enable", title: Translation.tr("Multiple wallpapers"), icon: "grid_view", section: Translation.tr("Desktop"), kw: "multiple wallpapers collage tiles" },
          { id: "hero:centered", type: "toggle", key: "desktop:Wallpaper/Centered wallpaper/Enable", title: Translation.tr("Centered wallpaper"), icon: "filter_center_focus", section: Translation.tr("Desktop"), kw: "centered wallpaper" },
@@ -1080,7 +1162,7 @@ index 620230e..f3540bb 100644
          { id: "hero:barpos", type: "barpos", title: Translation.tr("Bar position"), section: Translation.tr("Bar"), kw: "bar position top bottom left right vertical panel" },
          { id: "hero:tooltips", type: "toggle", w: 2, searchable: true, key: "bar:Tooltips/Enable", title: Translation.tr("Tooltips"), icon: "tooltip", section: Translation.tr("Bar"), kw: "bar tooltips enable hover" },
          { id: "hero:tooltipsClick", type: "toggle", w: 2, searchable: true, key: "bar:Click to show", title: Translation.tr("Click to show"), icon: "ads_click", section: Translation.tr("Bar"), kw: "bar tooltips click to show" },
-@@ -113,8 +123,18 @@ Item {
+@@ -113,8 +124,18 @@ Item {
  
      readonly property var allEntries: {
          const list = [];
@@ -1099,7 +1181,7 @@ index 620230e..f3540bb 100644
              list.push({ id: "section:" + si, kind: "header", requires: section.requires ?? "", when: section.when ?? "", title: section.title, icon: section.icon, page: section.page ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, count: section.cards.length });
              section.cards.forEach(card => list.push(Object.assign({
                  id: card.key, kind: "card", ordered: section.ordered ?? false, requires: section.requires ?? "", when: card.when ?? section.when ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, kw: card.kw ?? ""
-@@ -283,7 +303,7 @@ Item {
+@@ -283,7 +304,7 @@ Item {
                      items.push({ entry: e, w: 4, h: 1, header: true });
                      const cards = [];
                      i++;
@@ -1108,7 +1190,7 @@ index 620230e..f3540bb 100644
                          if (isVisibleEntry(allEntries[i])) cards.push(allEntries[i]);
                          i++;
                      }
-@@ -393,7 +413,8 @@ Item {
+@@ -393,7 +414,8 @@ Item {
      }
  
      readonly property var tokens: normalized(query).split(/\s+/).filter(t => t.length > 0)
@@ -1118,7 +1200,7 @@ index 620230e..f3540bb 100644
      readonly property var layoutMap: layoutResult.map
  
      onTokensChanged: flick.contentY = 0
-@@ -625,6 +646,11 @@ Item {
+@@ -625,6 +647,11 @@ Item {
                              : modelData.type === "webapps" ? webappsComponent
                              : modelData.type === "batterystyle" ? batteryStyleComponent
                              : modelData.type === "widgets" ? widgetsComponent
@@ -1130,7 +1212,7 @@ index 620230e..f3540bb 100644
                              : selectComponent
  
                          Component {
-@@ -1012,6 +1038,67 @@ Item {
+@@ -1012,6 +1039,67 @@ Item {
                              }
                          }
  
@@ -1321,7 +1403,7 @@ index 3b3c6f3..a2516f1 100644
                          colBackgroundHover: Appearance.colors.colSecondaryContainerHover
                          colRipple: Appearance.colors.colSecondaryContainerActive
 diff --git a/modules/ii/settings/pages/QuickConfig.qml b/modules/ii/settings/pages/QuickConfig.qml
-index 4b36886..c76cbd2 100644
+index 4b36886..63c1581 100644
 --- a/modules/ii/settings/pages/QuickConfig.qml
 +++ b/modules/ii/settings/pages/QuickConfig.qml
 @@ -386,7 +386,7 @@ ContentPage {
@@ -1370,7 +1452,7 @@ index 4b36886..c76cbd2 100644
 +                            backdrop: wallpaperImg
 +                            popupTitle: RevoltPalette.live ? Translation.tr("Revolt palette") : Translation.tr("Revolt palette: live wallpapers only")
 +                            options: RevoltPalette.live
-+                                ? RevoltPalette.options().concat([{ displayName: Translation.tr("Custom colour..."), icon: "colorize", value: "__pick" }])
++                                ? RevoltPalette.quickOptions().concat([{ displayName: Translation.tr("Custom colour..."), icon: "colorize", value: "__pick" }])
 +                                : [
 +                                    { displayName: Translation.tr("Works only with .lwall"), icon: "block", value: "__info" },
 +                                    { displayName: Translation.tr("(first in the wallpaper picker)"), icon: "wallpaper", value: "__info" },
@@ -1463,8 +1545,24 @@ index dbf07f2..c77615e 100644
                  // Only shown under a radius 48 blur, so a small decode looks the same
                  // and stays small enough for the pixmap cache to keep it between openings
                  sourceSize: Qt.size(480, 480)
+diff --git a/scripts/colors/named_scheme.py b/scripts/colors/named_scheme.py
+index c4ae234..045e7a4 100755
+--- a/scripts/colors/named_scheme.py
++++ b/scripts/colors/named_scheme.py
+@@ -79,7 +79,10 @@ def load_scheme_file(path):
+ 
+ def discover_schemes():
+     found = {}
+-    for source, directory in (("builtin", SCHEMES_DIR), ("user", USER_SCHEMES_DIR)):
++    # Revolt patch: the Revolt palettes (official theme palettes, `revolt palette`) and the user's own ones
++    for source, directory in (("builtin", SCHEMES_DIR), ("user", USER_SCHEMES_DIR),
++                              ("revolt", Path("/usr/share/revolt-os/palettes")),
++                              ("revolt-user", Path.home() / ".config/revolt-os/palettes")):
+         if not directory.is_dir():
+             continue
+         for file in sorted(directory.glob("*.json")):
 diff --git a/scripts/colors/switchwall.sh b/scripts/colors/switchwall.sh
-index 8e7bd24..f5a4570 100755
+index 8e7bd24..1298eb6 100755
 --- a/scripts/colors/switchwall.sh
 +++ b/scripts/colors/switchwall.sh
 @@ -149,6 +149,8 @@ apply_named_qt() {
@@ -1476,7 +1574,7 @@ index 8e7bd24..f5a4570 100755
      if [ -f "$SHELL_CONFIG_FILE" ] && [ "$(jq -r '.background.collage.enable // false' "$SHELL_CONFIG_FILE")" == "true" ]; then
          return
      fi
-@@ -208,6 +210,57 @@ VIDEO_OPTS="no-audio loop hwdec=auto scale=bilinear interpolation=no video-sync=
+@@ -208,6 +210,59 @@ VIDEO_OPTS="no-audio loop hwdec=auto scale=bilinear interpolation=no video-sync=
  MPV_SOCKET_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
  MPV_SOCKET_PREFIX="$MPV_SOCKET_DIR/mpvpaper-"
  
@@ -1502,9 +1600,11 @@ index 8e7bd24..f5a4570 100755
 +# Revolt palettes: the seed colour of the palette chosen with `revolt palette` (or in the settings). It colours the
 +# shell, the apps and the scene while the wallpaper is a live scene; empty = colours from the scene itself.
 +REVOLT_PALETTE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/revolt-os/palette.json"
++revolt_palette_field() { jq -r --arg k "$1" '.[$k] // ""' "$REVOLT_PALETTE_FILE" 2>/dev/null; }
 +revolt_palette_seed() {
 +    local s
-+    s=$(jq -r '.seed // ""' "$REVOLT_PALETTE_FILE" 2>/dev/null)
++    [[ "$(revolt_palette_field palette)" == custom ]] || return 0
++    s=$(revolt_palette_field seed)
 +    [[ "$s" =~ ^#[A-Fa-f0-9]{6}$ ]] && echo "$s"
 +    return 0
 +}
@@ -1534,7 +1634,7 @@ index 8e7bd24..f5a4570 100755
  is_video() {
      local extension="${1##*.}"
      [[ "$extension" == "mp4" || "$extension" == "webm" || "$extension" == "mkv" || "$extension" == "avi" || "$extension" == "mov" ]] && return 0 || return 1
-@@ -215,6 +268,7 @@ is_video() {
+@@ -215,6 +270,7 @@ is_video() {
  
  kill_existing_mpvpaper() {
      pkill -f -9 mpvpaper || true
@@ -1542,7 +1642,7 @@ index 8e7bd24..f5a4570 100755
  }
  
  create_restore_script() {
-@@ -224,6 +278,7 @@ create_restore_script() {
+@@ -224,6 +280,7 @@ create_restore_script() {
  # Generated by switchwall.sh - Don't modify it by yourself.
  # Time: $(date)
  
@@ -1550,7 +1650,7 @@ index 8e7bd24..f5a4570 100755
  pkill -f -9 mpvpaper
  rm -f "$MPV_SOCKET_PREFIX"*.sock
  
-@@ -240,6 +295,7 @@ remove_restore() {
+@@ -240,6 +297,7 @@ remove_restore() {
      cat > "$RESTORE_SCRIPT.tmp" << EOF
  #!/bin/bash
  # The content of this script will be generated by switchwall.sh - Don't modify it by yourself.
@@ -1558,7 +1658,27 @@ index 8e7bd24..f5a4570 100755
  EOF
      mv "$RESTORE_SCRIPT.tmp" "$RESTORE_SCRIPT"
  }
-@@ -301,7 +357,36 @@ switch() {
+@@ -272,6 +330,19 @@ switch() {
+     colors_only_flag="$6"
+     colors_lock_flag="$7"
+ 
++    # Revolt palettes: with a live scene the colours come from the chosen Revolt palette - a whole official palette
++    # (Catppuccin Mocha, Nord ...: applied as a named scheme, in its own dark/light mode) or a custom seed colour
++    # (revolt_palette_seed). With any other wallpaper: from the wallpaper, as always.
++    revolt_scheme=""
++    if is_live_scene "$imgpath"; then
++        revolt_scheme="$(revolt_palette_field scheme)"
++        if [[ -n "$revolt_scheme" ]]; then
++            named_scheme="$revolt_scheme"
++            revolt_mode="$(revolt_palette_field mode)"
++            [[ "$revolt_mode" == dark || "$revolt_mode" == light ]] && mode_flag="$revolt_mode"
++        fi
++    fi
++
+     aiStylingEnabled=$(jq -r '.background.widgets.clock.cookie.aiStyling' "$SHELL_CONFIG_FILE")
+     if [[ "$aiStylingEnabled" == "true" && -z "$colors_only_flag" ]]; then
+         categorize_wallpaper "$imgpath" &
+@@ -301,7 +372,36 @@ switch() {
              kill_existing_mpvpaper
          fi
  
@@ -1596,7 +1716,16 @@ index 8e7bd24..f5a4570 100755
              mkdir -p "$THUMBNAIL_DIR"
  
              missing_deps=()
-@@ -603,6 +688,8 @@ main() {
+@@ -392,7 +492,7 @@ switch() {
+     generate_colors_material_args+=(--termscheme "$terminalscheme" --blend_bg_fg)
+     generate_colors_material_args+=(--cache "$STATE_DIR/user/generated/color.txt")
+ 
+-    if [[ -n "$named_scheme" && -z "$noswitch_flag" && -z "$colors_lock_flag" ]]; then
++    if [[ -n "$named_scheme" && -z "$noswitch_flag" && -z "$colors_lock_flag" && -z "$revolt_scheme" ]]; then
+         return
+     fi
+ 
+@@ -603,6 +703,8 @@ main() {
      fi
  
      named_scheme="$(get_named_scheme_from_config)"
@@ -1641,15 +1770,17 @@ index 707bc34..7cdf3ec 100644
      function schemeOptions() {
 diff --git a/services/RevoltPalette.qml b/services/RevoltPalette.qml
 new file mode 100644
-index 0000000..fb88187
+index 0000000..2efc211
 --- /dev/null
 +++ b/services/RevoltPalette.qml
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,136 @@
 +pragma Singleton
 +
 +// Revolt palettes (Revolt patch): the colour palettes of the desktop come from `revolt palette`, not from
-+// illogical-impulse's own colour schemes. A palette is a Material You seed colour; it is used while the wallpaper is
-+// a live wall-hunt scene (.lwall). With any other wallpaper the colours come from the wallpaper itself.
++// illogical-impulse's own colour schemes. They are the official palettes of the themes, in families with their
++// variants (Catppuccin: Latte, Frappé, Macchiato, Mocha; Gruvbox: dark/light x hard/medium/soft ...): a whole palette
++// each, applied through the shell's named-scheme engine. Used while the wallpaper is a live wall-hunt scene (.lwall);
++// with any other wallpaper the colours come from the wallpaper. Also "custom" (one seed colour) and "wallpaper".
 +// State: ~/.config/revolt-os/palette.json (written by `revolt palette`); the list: `revolt palette list --json`.
 +
 +import QtQuick
@@ -1665,29 +1796,56 @@ index 0000000..fb88187
 +    readonly property string configDir: `${Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")}/revolt-os`
 +    readonly property string statePath: `${root.configDir}/palette.json`
 +
-+    property var palettes: []          // [{ id, name, seed, preview: ["#rrggbb", ...] }]
-+    property string current: ""        // palette id; "" = colours from the wallpaper; "custom" = custom seed
-+    property string seed: ""           // the seed colour in use (palette's or custom)
++    property var families: []          // [{ id, name, source, default, variants: [{ id, name, mode, preview: [bg, a1, a2, a3, fg] }] }]
++    property string current: ""        // variant id | "custom" | "" (= from the wallpaper)
++    property string seed: ""           // custom seed colour
 +
 +    readonly property string wallpaperPath: Config.options.background.wallpaperPath ?? ""
 +    readonly property bool live: /\.lwall$/i.test(root.wallpaperPath)
 +    readonly property bool active: root.live && root.current !== ""
-+    readonly property var currentData: root.palettes.find(p => p.id === root.current) ?? null
++    readonly property var currentVariant: root.variantById(root.current)
++    readonly property var currentFamily: root.familyOf(root.current)
 +    readonly property string currentName: root.current === "" ? Translation.tr("From the wallpaper")
 +        : root.current === "custom" ? Translation.tr("Custom") + " " + root.seed
-+        : (root.currentData?.name ?? root.current)
++        : root.currentVariant ? root.displayName(root.currentFamily, root.currentVariant) : root.current
 +    readonly property string statusText: !root.live
 +        ? Translation.tr("Revolt palettes work only with live wallpapers (.lwall - the first ones in the wallpaper picker). Colours now come from the wallpaper.")
 +        : root.current === "" ? Translation.tr("Colours come from the live wallpaper")
 +        : Translation.tr("Palette: %1").arg(root.currentName)
 +
-+    // [{ displayName, value, preview }] - "" first (from the wallpaper)
++    function variantById(id) {
++        for (const f of root.families) for (const v of f.variants) if (v.id === id) return v;
++        return null;
++    }
++    function familyOf(id) {
++        for (const f of root.families) for (const v of f.variants) if (v.id === id) return f;
++        return null;
++    }
++    function displayName(family, variant) {
++        if (!family || !variant) return "";
++        return family.name.endsWith(variant.name) ? family.name : `${family.name} ${variant.name}`;
++    }
++
++    // a flat list for combo boxes / popups: [{ displayName, value, icon, preview }]
 +    function options() {
 +        const list = [{ displayName: Translation.tr("From the wallpaper"), value: "", icon: "wallpaper", preview: [] }];
-+        for (const p of root.palettes)
-+            list.push({ displayName: p.name, value: p.id, icon: "palette", preview: p.preview ?? [p.seed] });
++        for (const f of root.families)
++            for (const v of f.variants)
++                list.push({ displayName: root.displayName(f, v), value: v.id, icon: v.mode === "light" ? "light_mode" : "dark_mode", preview: v.preview });
 +        if (root.current === "custom")
 +            list.push({ displayName: Translation.tr("Custom") + " " + root.seed, value: "custom", icon: "colorize", preview: [root.seed] });
++        return list;
++    }
++
++    // a short list for small popups: the current family with all its variants, the other families once (their default)
++    function quickOptions() {
++        const list = [{ displayName: Translation.tr("From the wallpaper"), value: "", icon: "wallpaper" }];
++        for (const f of root.families) {
++            if (root.currentFamily?.id === f.id)
++                for (const v of f.variants) list.push({ displayName: root.displayName(f, v), value: v.id, icon: "palette" });
++            else
++                list.push({ displayName: f.name, value: f.default, icon: "palette" });
++        }
 +        return list;
 +    }
 +
@@ -1731,7 +1889,7 @@ index 0000000..fb88187
 +                root.current = "";
 +                root.seed = "";
 +            }
-+            root.reload();   // user palettes may have changed with it
++            root.reload();   // own palettes may have changed with it
 +        }
 +        onLoadFailed: { root.current = ""; root.seed = ""; }
 +    }
@@ -1743,7 +1901,8 @@ index 0000000..fb88187
 +        stdout: StdioCollector {
 +            onStreamFinished: {
 +                try {
-+                    root.palettes = JSON.parse(text);
++                    const d = JSON.parse(text);
++                    root.families = d.families ?? [];
 +                } catch (e) {
 +                    console.warn("[RevoltPalette] cannot read the palette list:", e);
 +                }
