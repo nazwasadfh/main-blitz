@@ -200,45 +200,41 @@ Commands: `revolt wpapermgr option [KEY [VALUE]]`, `revolt wpapermgr fps N`, `re
 
 ## Revolt palettes: `revolt palette` (GUI option only)
 
-The colour palettes of the desktop are **Revolt palettes**: the **official palettes of the themes**, each family with
-its variants - a whole palette each (backgrounds, text, accents, the 16 terminal colours), not one seed colour:
+The colours are **always Material You**: matugen and illogical-impulse generate the shell, kitty, GTK, Qt ... colours
+as usual, and the live wallpaper follows them (wall-hunt `--accent-from-ii`). A **Revolt palette is a preset** for it:
 
-| family | variants | source |
-|---|---|---|
-| Catppuccin | Latte, Frappé, Macchiato, Mocha | catppuccin/palette (palette.json) |
-| Tokyo Night | Night, Storm, Moon, Day | folke/tokyonight.nvim (extras/lua, extras/kitty) |
-| Kanagawa | Wave, Dragon, Lotus | rebelot/kanagawa.nvim (colors.lua, extras/kitty) |
-| Rosé Pine | Rosé Pine, Moon, Dawn | rose-pine/neovim (palette.lua), rose-pine/kitty |
-| Gruvbox | dark / light x hard / medium / soft | morhetz/gruvbox (colors/gruvbox.vim) |
-| Everforest | dark / light x hard / medium / soft | sainnhe/everforest (autoload/everforest.vim) |
-| Nord | Nord | nordtheme/nord (nord.css), nordtheme/alacritty |
-| Dracula | Dracula, Alucard | draculatheme.com/spec |
-| Solarized | Dark, Light | altercation/solarized |
+- **seed** - an official colour of a theme (Nord frost, Catppuccin mauve, Gruvbox yellow ...), from
+  `tools/palettes-data.json` (copied from the themes' own sources: catppuccin/palette, folke/tokyonight.nvim,
+  rebelot/kanagawa.nvim, rose-pine, morhetz/gruvbox, sainnhe/everforest, nordtheme/nord, draculatheme.com/spec,
+  altercation/solarized);
+- **Material variant** - Tonal (tonal-spot), Soft (neutral), Faithful (fidelity), Content, Expressive, Rainbow;
+- **dark / light**.
 
-- `tools/palettes-data.json` holds the upstream colours unchanged; `tools/make-palettes.py` only decides which
-  official colour plays which role in the shell and writes one illogical-impulse named scheme per variant
-  (`src/data/palettes/<family>-<variant>.json`, + `_index.json`), installed in `/usr/share/revolt-os/palettes`.
-  Own palettes: `~/.config/revolt-os/palettes/<id>.json` (same format; `revolt palette edit` starts from a copy).
-- **Used while the wallpaper is a live scene (`.lwall`)**: the patched `switchwall.sh` applies the variant as a named
-  scheme, in the variant's own mode (Latte light, Mocha dark ...). With an image or video wallpaper the colours come
-  from the wallpaper; the chosen palette is kept for the next live scene. Also: **custom** (Material You from one
-  colour; `revolt palette '#e0455a'` / `pick`) and **wallpaper**.
-- **In the settings** (ReVolt options -> Colours): the palette card shows the families; a family tile opens into its
-  variants (back tile to return), a variant tile applies it. Greyed out with a non-live wallpaper.
+Families: Nord, Catppuccin, Tokyo Night, Kanagawa, Rosé Pine, Gruvbox, Everforest, Dracula, Solarized - 5-6 presets
+each (`tools/revolt-presets.json`). `tools/make-palettes.py` resolves the seeds, computes the previews with the same
+Material engine the shell uses (materialyoucolor) and refuses presets of a family that look alike; output:
+`src/data/palettes/presets.json` -> `/usr/share/revolt-os/palettes/`. Own presets: `~/.config/revolt-os/presets.json`
+(`revolt palette edit`).
+
+- **Used while the wallpaper is a live scene (`.lwall`)**: the patched `switchwall.sh` runs matugen with the preset's
+  seed and variant (`revolt palette` passes the preset's mode). With an image or video wallpaper the colours come from
+  the wallpaper; the chosen preset is kept for the next live scene. Also **custom** (one colour, the shell's own
+  Material variant: `revolt palette type`) and **wallpaper**.
+- **In the settings** (ReVolt options -> Colours): family tiles; a family opens into its presets (back tile to
+  return), a preset tile applies it. Greyed out with a non-live wallpaper.
 
 `revolt palette` (as your user):
 
-    revolt palette                       # chosen palette, whether it is in use
-    revolt palette list                  # families with their variants and colour swatches (* = chosen)
-    revolt palette nord                  # a family = its default variant (Catppuccin -> Mocha, Gruvbox -> dark medium ...)
-    revolt palette catppuccin latte      # family + variant; also: revolt palette set catppuccin-latte
-    revolt palette gruvbox light-soft
+    revolt palette                       # chosen preset, whether it is in use
+    revolt palette list                  # families with their presets and swatches (* = chosen)
+    revolt palette nord                  # a family = its default preset
+    revolt palette nord soft             # family + preset; also: revolt palette set nord-soft
     revolt palette '#e0455a' | pick      # custom
     revolt palette wallpaper
-    revolt palette edit                  # own palettes
+    revolt palette edit                  # own presets
 
-The first run moves an older state (one seed colour) to the family's default variant; the dots' Gruvbox accent becomes
-Gruvbox dark medium. `revolt wpapermgr` only manages wallpapers.
+An older state (seed palettes, whole-palette schemes) moves to the family's default preset; the dots' Gruvbox accent
+becomes Gruvbox Yellow. `revolt wpapermgr` only manages wallpapers.
 
 The integration patch is versioned: the applied copy is kept as `.revolt-integration.patch` in the config; `revolt
 wpapermgr integrate` replaces an older integration (also the first one, from its `*.orig` backups). The installer puts

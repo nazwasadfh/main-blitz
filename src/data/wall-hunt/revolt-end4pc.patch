@@ -732,7 +732,7 @@ index 0000000..99da65b
 +    }
 +}
 diff --git a/modules/ii/settings/DashboardSchemeCard.qml b/modules/ii/settings/DashboardSchemeCard.qml
-index f3c3462..bda4b22 100644
+index f3c3462..0c42a62 100644
 --- a/modules/ii/settings/DashboardSchemeCard.qml
 +++ b/modules/ii/settings/DashboardSchemeCard.qml
 @@ -9,62 +9,53 @@ import qs.modules.common.widgets
@@ -741,12 +741,12 @@ index f3c3462..bda4b22 100644
  
 -    readonly property string modeKey: Appearance.m3colors.darkmode ? "dark" : "light"
 -    readonly property var options: ColorSchemes.schemeOptions()
-+    // Revolt patch: Revolt palettes (revolt palette) instead of illogical-impulse's colour schemes - the official
-+    // palettes of the themes. A family tile (Nord, Catppuccin ...) opens into its variants (Latte, Frappé, Macchiato,
-+    // Mocha ...); a variant tile applies that palette. They apply while the wallpaper is a live scene (.lwall);
-+    // otherwise the card is greyed out and says so.
++    // Revolt patch: Revolt palettes (revolt palette) instead of illogical-impulse's colour schemes - presets for the
++    // Material You colours (seed: an official colour of the theme, a Material variant, dark/light). A family tile
++    // (Nord, Catppuccin ...) opens into its presets; a preset tile applies it. They apply while the wallpaper is a live
++    // scene (.lwall); otherwise the card is greyed out and says so.
 +    readonly property bool usable: RevoltPalette.live
-+    property string openFamily: ""      // the family whose variants are shown; "" = the families
++    property string openFamily: ""      // the family whose presets are shown; "" = the families
 +    readonly property var family: RevoltPalette.families.find(f => f.id === root.openFamily) ?? null
 +    readonly property var options: root.family ? root.variantTiles() : root.familyTiles()
  
@@ -794,9 +794,9 @@ index f3c3462..bda4b22 100644
 +        const list = [{ kind: "wallpaper", value: "", displayName: Translation.tr("From the wallpaper"), sub: Translation.tr("Material You"),
 +                        dots: ColorSchemes.materialPreview().slice(0, 3).map(o => o.color) }];
 +        for (const f of RevoltPalette.families) {
-+            const def = f.variants.find(v => v.id === f.default) ?? f.variants[0];
++            const def = f.presets.find(v => v.id === f.default) ?? f.presets[0];
 +            list.push({ kind: "family", value: f.id, displayName: f.name,
-+                        sub: f.variants.length === 1 ? Translation.tr("1 palette") : Translation.tr("%1 palettes").arg(f.variants.length),
++                        sub: f.presets.length === 1 ? Translation.tr("1 preset") : Translation.tr("%1 presets").arg(f.presets.length),
 +                        dots: (def?.preview ?? []).slice(0, 4) });
          }
 +        list.push({ kind: "custom", value: "custom", displayName: RevoltPalette.current === "custom" ? RevoltPalette.seed : Translation.tr("Custom colour"),
@@ -805,8 +805,8 @@ index f3c3462..bda4b22 100644
 +    }
 +    function variantTiles() {
 +        const list = [{ kind: "back", value: "", displayName: root.family.name, sub: Translation.tr("all palettes"), dots: [] }];
-+        for (const v of root.family.variants)
-+            list.push({ kind: "variant", value: v.id, displayName: v.name, sub: v.mode === "light" ? Translation.tr("light") : Translation.tr("dark"),
++        for (const v of root.family.presets)
++            list.push({ kind: "variant", value: v.id, displayName: v.name, sub: `${v.style} · ${v.mode === "light" ? Translation.tr("light") : Translation.tr("dark")}`,
 +                        dots: (v.preview ?? []).slice(0, 4) });
 +        return list;
 +    }
@@ -1281,7 +1281,7 @@ index 620230e..146195d 100644
                              id: selectComponent
                              DashboardSelectCard {
 diff --git a/modules/ii/settings/pages/InterfaceConfig.qml b/modules/ii/settings/pages/InterfaceConfig.qml
-index 3b3c6f3..a2516f1 100644
+index 3b3c6f3..67cfc35 100644
 --- a/modules/ii/settings/pages/InterfaceConfig.qml
 +++ b/modules/ii/settings/pages/InterfaceConfig.qml
 @@ -15,72 +15,25 @@ ContentPage {
@@ -1388,7 +1388,7 @@ index 3b3c6f3..a2516f1 100644
 -                        mainText: Translation.tr("Open folder")
 -                        onClicked: ColorSchemes.openFolder()
 +                        materialIcon: "edit"
-+                        mainText: Translation.tr("Own palettes")
++                        mainText: Translation.tr("Own presets")
 +                        onClicked: RevoltPalette.openFile()
                          colBackground: Appearance.colors.colSecondaryContainer
                          colBackgroundHover: Appearance.colors.colSecondaryContainerHover
@@ -1562,7 +1562,7 @@ index c4ae234..045e7a4 100755
              continue
          for file in sorted(directory.glob("*.json")):
 diff --git a/scripts/colors/switchwall.sh b/scripts/colors/switchwall.sh
-index 8e7bd24..1298eb6 100755
+index 8e7bd24..d624a56 100755
 --- a/scripts/colors/switchwall.sh
 +++ b/scripts/colors/switchwall.sh
 @@ -149,6 +149,8 @@ apply_named_qt() {
@@ -1574,7 +1574,7 @@ index 8e7bd24..1298eb6 100755
      if [ -f "$SHELL_CONFIG_FILE" ] && [ "$(jq -r '.background.collage.enable // false' "$SHELL_CONFIG_FILE")" == "true" ]; then
          return
      fi
-@@ -208,6 +210,59 @@ VIDEO_OPTS="no-audio loop hwdec=auto scale=bilinear interpolation=no video-sync=
+@@ -208,6 +210,71 @@ VIDEO_OPTS="no-audio loop hwdec=auto scale=bilinear interpolation=no video-sync=
  MPV_SOCKET_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
  MPV_SOCKET_PREFIX="$MPV_SOCKET_DIR/mpvpaper-"
  
@@ -1597,15 +1597,27 @@ index 8e7bd24..1298eb6 100755
 +    [[ "${1##*.}" == "lwall" ]]
 +}
 +
-+# Revolt palettes: the seed colour of the palette chosen with `revolt palette` (or in the settings). It colours the
-+# shell, the apps and the scene while the wallpaper is a live scene; empty = colours from the scene itself.
++# Revolt palettes: presets for the Material You colours, chosen with `revolt palette` (or in the settings): a seed
++# colour (an official colour of a theme: Nord frost, Catppuccin mauve ...) and a Material scheme variant (tonal-spot,
++# neutral, fidelity ...). matugen and the shell generate everything from it as usual (shell, kitty, GTK, Qt ...), and
++# the scene follows the shell's colours (--accent-from-ii). Used while the wallpaper is a live scene; "wallpaper" or
++# nothing = colours from the scene itself.
 +REVOLT_PALETTE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/revolt-os/palette.json"
 +revolt_palette_field() { jq -r --arg k "$1" '.[$k] // ""' "$REVOLT_PALETTE_FILE" 2>/dev/null; }
 +revolt_palette_seed() {
-+    local s
-+    [[ "$(revolt_palette_field palette)" == custom ]] || return 0
++    local p s
++    p=$(revolt_palette_field palette)
++    [[ -z "$p" || "$p" == wallpaper ]] && return 0
 +    s=$(revolt_palette_field seed)
 +    [[ "$s" =~ ^#[A-Fa-f0-9]{6}$ ]] && echo "$s"
++    return 0
++}
++revolt_palette_type() {   # a preset's own Material variant; custom colours use the shell's setting
++    local p t
++    p=$(revolt_palette_field palette)
++    [[ -z "$p" || "$p" == wallpaper || "$p" == custom ]] && return 0
++    t=$(revolt_palette_field type)
++    case "$t" in scheme-content|scheme-expressive|scheme-fidelity|scheme-fruit-salad|scheme-monochrome|scheme-neutral|scheme-rainbow|scheme-tonal-spot) echo "$t" ;; esac
 +    return 0
 +}
 +
@@ -1634,7 +1646,7 @@ index 8e7bd24..1298eb6 100755
  is_video() {
      local extension="${1##*.}"
      [[ "$extension" == "mp4" || "$extension" == "webm" || "$extension" == "mkv" || "$extension" == "avi" || "$extension" == "mov" ]] && return 0 || return 1
-@@ -215,6 +270,7 @@ is_video() {
+@@ -215,6 +282,7 @@ is_video() {
  
  kill_existing_mpvpaper() {
      pkill -f -9 mpvpaper || true
@@ -1642,7 +1654,7 @@ index 8e7bd24..1298eb6 100755
  }
  
  create_restore_script() {
-@@ -224,6 +280,7 @@ create_restore_script() {
+@@ -224,6 +292,7 @@ create_restore_script() {
  # Generated by switchwall.sh - Don't modify it by yourself.
  # Time: $(date)
  
@@ -1650,7 +1662,7 @@ index 8e7bd24..1298eb6 100755
  pkill -f -9 mpvpaper
  rm -f "$MPV_SOCKET_PREFIX"*.sock
  
-@@ -240,6 +297,7 @@ remove_restore() {
+@@ -240,6 +309,7 @@ remove_restore() {
      cat > "$RESTORE_SCRIPT.tmp" << EOF
  #!/bin/bash
  # The content of this script will be generated by switchwall.sh - Don't modify it by yourself.
@@ -1658,27 +1670,7 @@ index 8e7bd24..1298eb6 100755
  EOF
      mv "$RESTORE_SCRIPT.tmp" "$RESTORE_SCRIPT"
  }
-@@ -272,6 +330,19 @@ switch() {
-     colors_only_flag="$6"
-     colors_lock_flag="$7"
- 
-+    # Revolt palettes: with a live scene the colours come from the chosen Revolt palette - a whole official palette
-+    # (Catppuccin Mocha, Nord ...: applied as a named scheme, in its own dark/light mode) or a custom seed colour
-+    # (revolt_palette_seed). With any other wallpaper: from the wallpaper, as always.
-+    revolt_scheme=""
-+    if is_live_scene "$imgpath"; then
-+        revolt_scheme="$(revolt_palette_field scheme)"
-+        if [[ -n "$revolt_scheme" ]]; then
-+            named_scheme="$revolt_scheme"
-+            revolt_mode="$(revolt_palette_field mode)"
-+            [[ "$revolt_mode" == dark || "$revolt_mode" == light ]] && mode_flag="$revolt_mode"
-+        fi
-+    fi
-+
-     aiStylingEnabled=$(jq -r '.background.widgets.clock.cookie.aiStyling' "$SHELL_CONFIG_FILE")
-     if [[ "$aiStylingEnabled" == "true" && -z "$colors_only_flag" ]]; then
-         categorize_wallpaper "$imgpath" &
-@@ -301,7 +372,36 @@ switch() {
+@@ -301,7 +371,38 @@ switch() {
              kill_existing_mpvpaper
          fi
  
@@ -1708,6 +1700,8 @@ index 8e7bd24..1298eb6 100755
 +            if [[ -n "$revolt_seed" ]]; then
 +                matugen_args+=(color hex "$revolt_seed")
 +                generate_colors_material_args=(--color "$revolt_seed")
++                revolt_type="$(revolt_palette_type)"
++                [[ -n "$revolt_type" ]] && type_flag="$revolt_type"
 +            else
 +                matugen_args+=(image "$thumbnail")
 +                generate_colors_material_args=(--path "$thumbnail")
@@ -1716,16 +1710,7 @@ index 8e7bd24..1298eb6 100755
              mkdir -p "$THUMBNAIL_DIR"
  
              missing_deps=()
-@@ -392,7 +492,7 @@ switch() {
-     generate_colors_material_args+=(--termscheme "$terminalscheme" --blend_bg_fg)
-     generate_colors_material_args+=(--cache "$STATE_DIR/user/generated/color.txt")
- 
--    if [[ -n "$named_scheme" && -z "$noswitch_flag" && -z "$colors_lock_flag" ]]; then
-+    if [[ -n "$named_scheme" && -z "$noswitch_flag" && -z "$colors_lock_flag" && -z "$revolt_scheme" ]]; then
-         return
-     fi
- 
-@@ -603,6 +703,8 @@ main() {
+@@ -603,6 +704,8 @@ main() {
      fi
  
      named_scheme="$(get_named_scheme_from_config)"
@@ -1770,17 +1755,18 @@ index 707bc34..7cdf3ec 100644
      function schemeOptions() {
 diff --git a/services/RevoltPalette.qml b/services/RevoltPalette.qml
 new file mode 100644
-index 0000000..2efc211
+index 0000000..0b2bbe9
 --- /dev/null
 +++ b/services/RevoltPalette.qml
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,137 @@
 +pragma Singleton
 +
 +// Revolt palettes (Revolt patch): the colour palettes of the desktop come from `revolt palette`, not from
-+// illogical-impulse's own colour schemes. They are the official palettes of the themes, in families with their
-+// variants (Catppuccin: Latte, Frappé, Macchiato, Mocha; Gruvbox: dark/light x hard/medium/soft ...): a whole palette
-+// each, applied through the shell's named-scheme engine. Used while the wallpaper is a live wall-hunt scene (.lwall);
-+// with any other wallpaper the colours come from the wallpaper. Also "custom" (one seed colour) and "wallpaper".
++// illogical-impulse's own colour schemes. The colours stay Material You (matugen: shell, kitty, GTK, Qt ...; the live
++// wallpaper follows them); a Revolt palette is a preset for it - an official colour of a theme (Nord, Catppuccin ...)
++// as the seed, a Material variant (Tonal, Soft, Faithful ...) and dark/light - grouped in families. Used while the
++// wallpaper is a live wall-hunt scene (.lwall); with any other wallpaper the colours come from the wallpaper.
++// Also "custom" (one seed colour) and "wallpaper".
 +// State: ~/.config/revolt-os/palette.json (written by `revolt palette`); the list: `revolt palette list --json`.
 +
 +import QtQuick
@@ -1796,8 +1782,8 @@ index 0000000..2efc211
 +    readonly property string configDir: `${Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")}/revolt-os`
 +    readonly property string statePath: `${root.configDir}/palette.json`
 +
-+    property var families: []          // [{ id, name, source, default, variants: [{ id, name, mode, preview: [bg, a1, a2, a3, fg] }] }]
-+    property string current: ""        // variant id | "custom" | "" (= from the wallpaper)
++    property var families: []          // [{ id, name, source, default, presets: [{ id, name, seed, type, style, mode, preview: [bg, primary, secondary, tertiary, fg] }] }]
++    property string current: ""        // preset id | "custom" | "" (= from the wallpaper)
 +    property string seed: ""           // custom seed colour
 +
 +    readonly property string wallpaperPath: Config.options.background.wallpaperPath ?? ""
@@ -1814,35 +1800,35 @@ index 0000000..2efc211
 +        : Translation.tr("Palette: %1").arg(root.currentName)
 +
 +    function variantById(id) {
-+        for (const f of root.families) for (const v of f.variants) if (v.id === id) return v;
++        for (const f of root.families) for (const v of f.presets) if (v.id === id) return v;
 +        return null;
 +    }
 +    function familyOf(id) {
-+        for (const f of root.families) for (const v of f.variants) if (v.id === id) return f;
++        for (const f of root.families) for (const v of f.presets) if (v.id === id) return f;
 +        return null;
 +    }
 +    function displayName(family, variant) {
 +        if (!family || !variant) return "";
-+        return family.name.endsWith(variant.name) ? family.name : `${family.name} ${variant.name}`;
++        return `${family.name} ${variant.name}`;
 +    }
 +
 +    // a flat list for combo boxes / popups: [{ displayName, value, icon, preview }]
 +    function options() {
 +        const list = [{ displayName: Translation.tr("From the wallpaper"), value: "", icon: "wallpaper", preview: [] }];
 +        for (const f of root.families)
-+            for (const v of f.variants)
++            for (const v of f.presets)
 +                list.push({ displayName: root.displayName(f, v), value: v.id, icon: v.mode === "light" ? "light_mode" : "dark_mode", preview: v.preview });
 +        if (root.current === "custom")
 +            list.push({ displayName: Translation.tr("Custom") + " " + root.seed, value: "custom", icon: "colorize", preview: [root.seed] });
 +        return list;
 +    }
 +
-+    // a short list for small popups: the current family with all its variants, the other families once (their default)
++    // a short list for small popups: the current family with all its presets, the other families once (their default)
 +    function quickOptions() {
 +        const list = [{ displayName: Translation.tr("From the wallpaper"), value: "", icon: "wallpaper" }];
 +        for (const f of root.families) {
 +            if (root.currentFamily?.id === f.id)
-+                for (const v of f.variants) list.push({ displayName: root.displayName(f, v), value: v.id, icon: "palette" });
++                for (const v of f.presets) list.push({ displayName: root.displayName(f, v), value: v.id, icon: "palette" });
 +            else
 +                list.push({ displayName: f.name, value: f.default, icon: "palette" });
 +        }

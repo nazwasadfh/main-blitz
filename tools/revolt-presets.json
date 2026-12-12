@@ -1,0 +1,70 @@
+{
+  "_doc": "Revolt palette presets: always Material You (matugen + illogical-impulse), different presets. seed = an official colour of the theme (family.variant.colour in palettes-data.json), type = Material scheme variant (tonal-spot: calm Material, neutral: soft and muted, fidelity/content: true to the theme colour, expressive: hue-shifted, rainbow/fruit-salad: colourful, monochrome), mode = dark | light.",
+  "families": [
+    { "id": "nord", "name": "Nord", "default": "nord-frost", "presets": [
+      { "id": "nord-frost",   "name": "Frost",      "seed": "nord.nord.nord8",  "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "nord-soft",    "name": "Soft",       "seed": "nord.nord.nord8",  "type": "scheme-neutral",    "mode": "dark" },
+      { "id": "nord-deep",    "name": "Deep Frost", "seed": "nord.nord.nord10", "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "nord-aurora",  "name": "Aurora",     "seed": "nord.nord.nord15", "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "nord-ember",   "name": "Aurora Ember","seed": "nord.nord.nord12","type": "scheme-neutral",    "mode": "dark" },
+      { "id": "nord-snow",    "name": "Snow Storm", "seed": "nord.nord.nord10", "type": "scheme-neutral",    "mode": "light" }
+    ]},
+    { "id": "catppuccin", "name": "Catppuccin", "default": "catppuccin-mauve", "presets": [
+      { "id": "catppuccin-mauve",    "name": "Mocha Mauve",   "seed": "catppuccin.mocha.mauve",      "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "catppuccin-pink",     "name": "Mocha Pink",    "seed": "catppuccin.mocha.pink",       "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "catppuccin-blue",     "name": "Macchiato Blue","seed": "catppuccin.macchiato.blue",   "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "catppuccin-peach",    "name": "Frappé Peach",  "seed": "catppuccin.frappe.peach",     "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "catppuccin-lavender", "name": "Lavender Soft", "seed": "catppuccin.mocha.lavender",   "type": "scheme-neutral",    "mode": "dark" },
+      { "id": "catppuccin-latte",    "name": "Latte",         "seed": "catppuccin.latte.mauve",      "type": "scheme-tonal-spot", "mode": "light" }
+    ]},
+    { "id": "tokyonight", "name": "Tokyo Night", "default": "tokyonight-night", "presets": [
+      { "id": "tokyonight-night", "name": "Night", "seed": "tokyonight.night.blue",    "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "tokyonight-storm", "name": "Storm", "seed": "tokyonight.storm.magenta", "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "tokyonight-moon",  "name": "Moon",  "seed": "tokyonight.moon.cyan",     "type": "scheme-content",    "mode": "dark" },
+      { "id": "tokyonight-neon",  "name": "Neon",  "seed": "tokyonight.night.magenta", "type": "scheme-expressive", "mode": "dark" },
+      { "id": "tokyonight-day",   "name": "Day",   "seed": "tokyonight.day.blue",      "type": "scheme-tonal-spot", "mode": "light" }
+    ]},
+    { "id": "kanagawa", "name": "Kanagawa", "default": "kanagawa-wave", "presets": [
+      { "id": "kanagawa-wave",   "name": "Wave",   "seed": "kanagawa.wave.crystalBlue",  "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "kanagawa-autumn", "name": "Autumn", "seed": "kanagawa.wave.surimiOrange", "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "kanagawa-sakura", "name": "Sakura", "seed": "kanagawa.wave.sakuraPink",   "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "kanagawa-dragon", "name": "Dragon", "seed": "kanagawa.dragon.dragonBlue2", "type": "scheme-neutral",    "mode": "dark" },
+      { "id": "kanagawa-lotus",  "name": "Lotus",  "seed": "kanagawa.lotus.lotusTeal1",  "type": "scheme-fidelity", "mode": "light" }
+    ]},
+    { "id": "rosepine", "name": "Rosé Pine", "default": "rosepine-iris", "presets": [
+      { "id": "rosepine-iris", "name": "Iris",  "seed": "rosepine.main.iris", "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "rosepine-rose", "name": "Rose",  "seed": "rosepine.main.rose", "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "rosepine-love", "name": "Love",  "seed": "rosepine.main.love", "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "rosepine-pine", "name": "Moon Pine", "seed": "rosepine.moon.pine", "type": "scheme-neutral", "mode": "dark" },
+      { "id": "rosepine-dawn", "name": "Dawn",  "seed": "rosepine.dawn.rose", "type": "scheme-tonal-spot", "mode": "light" }
+    ]},
+    { "id": "gruvbox", "name": "Gruvbox", "default": "gruvbox-yellow", "presets": [
+      { "id": "gruvbox-yellow", "name": "Yellow", "seed": "gruvbox.dark-medium.bright_yellow", "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "gruvbox-orange", "name": "Orange", "seed": "gruvbox.dark-medium.bright_orange", "type": "scheme-content",    "mode": "dark" },
+      { "id": "gruvbox-aqua",   "name": "Aqua",   "seed": "gruvbox.dark-medium.bright_aqua",   "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "gruvbox-soft",   "name": "Soft",   "seed": "gruvbox.dark-medium.neutral_yellow","type": "scheme-neutral",    "mode": "dark" },
+      { "id": "gruvbox-light",  "name": "Light",  "seed": "gruvbox.light-medium.faded_yellow", "type": "scheme-tonal-spot", "mode": "light" }
+    ]},
+    { "id": "everforest", "name": "Everforest", "default": "everforest-green", "presets": [
+      { "id": "everforest-green",  "name": "Forest", "seed": "everforest.dark-medium.green",  "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "everforest-soft",   "name": "Soft",   "seed": "everforest.dark-medium.green",  "type": "scheme-neutral",    "mode": "dark" },
+      { "id": "everforest-aqua",   "name": "Aqua",   "seed": "everforest.dark-medium.aqua",   "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "everforest-orange", "name": "Autumn", "seed": "everforest.dark-medium.orange", "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "everforest-light",  "name": "Light",  "seed": "everforest.light-medium.green", "type": "scheme-tonal-spot", "mode": "light" }
+    ]},
+    { "id": "dracula", "name": "Dracula", "default": "dracula-purple", "presets": [
+      { "id": "dracula-purple",  "name": "Purple",  "seed": "dracula.dracula.purple", "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "dracula-pink",    "name": "Pink",    "seed": "dracula.dracula.pink",   "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "dracula-cyan",    "name": "Cyan",    "seed": "dracula.dracula.cyan",   "type": "scheme-content",    "mode": "dark" },
+      { "id": "dracula-vivid",   "name": "Vivid",   "seed": "dracula.dracula.purple", "type": "scheme-rainbow",    "mode": "dark" },
+      { "id": "dracula-alucard", "name": "Alucard", "seed": "dracula.alucard.purple", "type": "scheme-tonal-spot", "mode": "light" }
+    ]},
+    { "id": "solarized", "name": "Solarized", "default": "solarized-blue", "presets": [
+      { "id": "solarized-blue",    "name": "Blue",    "seed": "solarized.dark.blue",    "type": "scheme-tonal-spot", "mode": "dark" },
+      { "id": "solarized-cyan",    "name": "Cyan",    "seed": "solarized.dark.cyan",    "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "solarized-yellow",  "name": "Yellow",  "seed": "solarized.dark.yellow",  "type": "scheme-fidelity",   "mode": "dark" },
+      { "id": "solarized-magenta", "name": "Magenta", "seed": "solarized.dark.magenta", "type": "scheme-expressive", "mode": "dark" },
+      { "id": "solarized-light",   "name": "Light",   "seed": "solarized.light.blue",   "type": "scheme-neutral",    "mode": "light" }
+    ]}
+  ]
+}

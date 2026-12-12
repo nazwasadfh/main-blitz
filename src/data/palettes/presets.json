@@ -1,0 +1,828 @@
+{
+ "families": [
+  {
+   "id": "nord",
+   "name": "Nord",
+   "source": "https://github.com/nordtheme/nord (src/nord.css), https://github.com/nordtheme/alacritty",
+   "default": "nord-frost",
+   "presets": [
+    {
+     "id": "nord-frost",
+     "name": "Frost",
+     "seed": "#88c0d0",
+     "seed_name": "Nord nord8",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#141b1d",
+      "#9ecedc",
+      "#b2cbd2",
+      "#d3e3ff",
+      "#dde7eb"
+     ]
+    },
+    {
+     "id": "nord-soft",
+     "name": "Soft",
+     "seed": "#88c0d0",
+     "seed_name": "Nord nord8",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "dark",
+     "preview": [
+      "#181a1a",
+      "#bfc8cb",
+      "#9c9e9f",
+      "#daedff",
+      "#e5e5e6"
+     ]
+    },
+    {
+     "id": "nord-deep",
+     "name": "Deep Frost",
+     "seed": "#5e81ac",
+     "seed_name": "Nord nord10",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#1e2023",
+      "#a6c9f8",
+      "#bac7dc",
+      "#eebf76",
+      "#e2e2e6"
+     ]
+    },
+    {
+     "id": "nord-aurora",
+     "name": "Aurora",
+     "seed": "#b48ead",
+     "seed_name": "Nord nord15",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#1e181d",
+      "#e5b9dc",
+      "#dabfd3",
+      "#eaddff",
+      "#f1e1eb"
+     ]
+    },
+    {
+     "id": "nord-ember",
+     "name": "Aurora Ember",
+     "seed": "#d08770",
+     "seed_name": "Nord nord12",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "dark",
+     "preview": [
+      "#1c1918",
+      "#d8c2bc",
+      "#a79b98",
+      "#ffe1e6",
+      "#eee3e0"
+     ]
+    },
+    {
+     "id": "nord-snow",
+     "name": "Snow Storm",
+     "seed": "#5e81ac",
+     "seed_name": "Nord nord10",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "light",
+     "preview": [
+      "#efedef",
+      "#575f6b",
+      "#5d5f64",
+      "#5a5d78",
+      "#323234"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "catppuccin",
+   "name": "Catppuccin",
+   "source": "https://github.com/catppuccin/palette (palette.json)",
+   "default": "catppuccin-mauve",
+   "presets": [
+    {
+     "id": "catppuccin-mauve",
+     "name": "Mocha Mauve",
+     "seed": "#cba6f7",
+     "seed_name": "Mocha mauve",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#211e24",
+      "#e2c7ff",
+      "#d2bfe3",
+      "#d9d66a",
+      "#e7e0e7"
+     ]
+    },
+    {
+     "id": "catppuccin-pink",
+     "name": "Mocha Pink",
+     "seed": "#f5c2e7",
+     "seed_name": "Mocha pink",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#1f171c",
+      "#e7b9da",
+      "#dbbed1",
+      "#efdfff",
+      "#f2e1ea"
+     ]
+    },
+    {
+     "id": "catppuccin-blue",
+     "name": "Macchiato Blue",
+     "seed": "#8aadf4",
+     "seed_name": "Macchiato blue",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#1e1f24",
+      "#b0c9ff",
+      "#bac6e6",
+      "#f2c158",
+      "#e2e2e8"
+     ]
+    },
+    {
+     "id": "catppuccin-peach",
+     "name": "Frappé Peach",
+     "seed": "#ef9f76",
+     "seed_name": "Frappé peach",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#211713",
+      "#f7b99a",
+      "#e6beac",
+      "#fff6e3",
+      "#f8e1d7"
+     ]
+    },
+    {
+     "id": "catppuccin-lavender",
+     "name": "Lavender Soft",
+     "seed": "#b4befe",
+     "seed_name": "Mocha lavender",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "dark",
+     "preview": [
+      "#1a191b",
+      "#c6c5d0",
+      "#9f9da1",
+      "#e8eeff",
+      "#e8e4e8"
+     ]
+    },
+    {
+     "id": "catppuccin-latte",
+     "name": "Latte",
+     "seed": "#8839ef",
+     "seed_name": "Latte mauve",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "light",
+     "preview": [
+      "#f3ebf5",
+      "#6a5687",
+      "#655b70",
+      "#7e516c",
+      "#35313a"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tokyonight",
+   "name": "Tokyo Night",
+   "source": "https://github.com/folke/tokyonight.nvim (extras/lua, extras/kitty)",
+   "default": "tokyonight-night",
+   "presets": [
+    {
+     "id": "tokyonight-night",
+     "name": "Night",
+     "seed": "#7aa2f7",
+     "seed_name": "Night blue",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#17191f",
+      "#b7c6ee",
+      "#bfc6dc",
+      "#f0dfff",
+      "#e3e5f0"
+     ]
+    },
+    {
+     "id": "tokyonight-storm",
+     "name": "Storm",
+     "seed": "#bb9af7",
+     "seed_name": "Storm magenta",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#211e24",
+      "#d4bbff",
+      "#d0bfe9",
+      "#cfcb50",
+      "#e7e0e9"
+     ]
+    },
+    {
+     "id": "tokyonight-moon",
+     "name": "Moon",
+     "seed": "#86e1fc",
+     "seed_name": "Moon cyan",
+     "type": "scheme-content",
+     "style": "Content",
+     "mode": "dark",
+     "preview": [
+      "#1c2022",
+      "#daf5ff",
+      "#abccd7",
+      "#faecff",
+      "#dfe3e5"
+     ]
+    },
+    {
+     "id": "tokyonight-neon",
+     "name": "Neon",
+     "seed": "#bb9af7",
+     "seed_name": "Night magenta",
+     "type": "scheme-expressive",
+     "style": "Expressive",
+     "mode": "dark",
+     "preview": [
+      "#1d162b",
+      "#d1b9fa",
+      "#bdcbb0",
+      "#efffd9",
+      "#eee0ff"
+     ]
+    },
+    {
+     "id": "tokyonight-day",
+     "name": "Day",
+     "seed": "#2e7de9",
+     "seed_name": "Day blue",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "light",
+     "preview": [
+      "#ededf6",
+      "#475f8b",
+      "#575f72",
+      "#675881",
+      "#2f323a"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "kanagawa",
+   "name": "Kanagawa",
+   "source": "https://github.com/rebelot/kanagawa.nvim (lua/kanagawa/colors.lua, extras/kitty)",
+   "default": "kanagawa-wave",
+   "presets": [
+    {
+     "id": "kanagawa-wave",
+     "name": "Wave",
+     "seed": "#7e9cd8",
+     "seed_name": "Wave crystalBlue",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#171a1f",
+      "#b6c7ed",
+      "#bec6dc",
+      "#efdfff",
+      "#e3e5f0"
+     ]
+    },
+    {
+     "id": "kanagawa-autumn",
+     "name": "Autumn",
+     "seed": "#ffa066",
+     "seed_name": "Wave surimiOrange",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#261e1a",
+      "#ffc7a8",
+      "#f0bb9e",
+      "#6ee4ed",
+      "#efdfd8"
+     ]
+    },
+    {
+     "id": "kanagawa-sakura",
+     "name": "Sakura",
+     "seed": "#d27e99",
+     "seed_name": "Wave sakuraPink",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#21171a",
+      "#f3b6c7",
+      "#e3bdc6",
+      "#fae0ff",
+      "#f6e0e4"
+     ]
+    },
+    {
+     "id": "kanagawa-dragon",
+     "name": "Dragon",
+     "seed": "#8ba4b0",
+     "seed_name": "Dragon dragonBlue2",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "dark",
+     "preview": [
+      "#191a1a",
+      "#c0c8cc",
+      "#9c9ea0",
+      "#deecff",
+      "#e5e5e6"
+     ]
+    },
+    {
+     "id": "kanagawa-lotus",
+     "name": "Lotus",
+     "seed": "#4e8ca2",
+     "seed_name": "Lotus lotusTeal1",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "light",
+     "preview": [
+      "#eceef0",
+      "#1f6378",
+      "#4c626b",
+      "#7f521f",
+      "#191c1d"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "rosepine",
+   "name": "Rosé Pine",
+   "source": "https://github.com/rose-pine/neovim (palette.lua), https://github.com/rose-pine/kitty",
+   "default": "rosepine-iris",
+   "presets": [
+    {
+     "id": "rosepine-iris",
+     "name": "Iris",
+     "seed": "#c4a7e7",
+     "seed_name": "Rosé Pine iris",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#1c181f",
+      "#d3beea",
+      "#cfc1da",
+      "#ffd8ea",
+      "#ebe2ef"
+     ]
+    },
+    {
+     "id": "rosepine-rose",
+     "name": "Rose",
+     "seed": "#ebbcba",
+     "seed_name": "Rosé Pine rose",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#231f1e",
+      "#ffdbd9",
+      "#d9c1c0",
+      "#cceada",
+      "#e9e0e0"
+     ]
+    },
+    {
+     "id": "rosepine-love",
+     "name": "Love",
+     "seed": "#eb6f92",
+     "seed_name": "Rosé Pine love",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#211719",
+      "#f4b6c3",
+      "#e4bdc4",
+      "#fedeff",
+      "#f7e0e3"
+     ]
+    },
+    {
+     "id": "rosepine-pine",
+     "name": "Moon Pine",
+     "seed": "#3e8fb0",
+     "seed_name": "Moon pine",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "dark",
+     "preview": [
+      "#191a1a",
+      "#c0c8cd",
+      "#9c9ea0",
+      "#e0ecff",
+      "#e5e5e7"
+     ]
+    },
+    {
+     "id": "rosepine-dawn",
+     "name": "Dawn",
+     "seed": "#d7827e",
+     "seed_name": "Dawn rose",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "light",
+     "preview": [
+      "#fee9e7",
+      "#8c4d4b",
+      "#785755",
+      "#7d5829",
+      "#3e2f2e"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gruvbox",
+   "name": "Gruvbox",
+   "source": "https://github.com/morhetz/gruvbox (colors/gruvbox.vim)",
+   "default": "gruvbox-yellow",
+   "presets": [
+    {
+     "id": "gruvbox-yellow",
+     "name": "Yellow",
+     "seed": "#fabd2f",
+     "seed_name": "Dark medium bright_yellow",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#241f16",
+      "#ffdfa4",
+      "#e3c284",
+      "#b4ebff",
+      "#ece1d2"
+     ]
+    },
+    {
+     "id": "gruvbox-orange",
+     "name": "Orange",
+     "seed": "#fe8019",
+     "seed_name": "Dark medium bright_orange",
+     "type": "scheme-content",
+     "style": "Content",
+     "mode": "dark",
+     "preview": [
+      "#291d16",
+      "#ffb68a",
+      "#ffb68a",
+      "#c9ce34",
+      "#f4ded3"
+     ]
+    },
+    {
+     "id": "gruvbox-aqua",
+     "name": "Aqua",
+     "seed": "#8ec07c",
+     "seed_name": "Dark medium bright_aqua",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#161b14",
+      "#b1cfa3",
+      "#bbcbb1",
+      "#fffbd2",
+      "#e1e8d9"
+     ]
+    },
+    {
+     "id": "gruvbox-soft",
+     "name": "Soft",
+     "seed": "#d79921",
+     "seed_name": "Dark medium neutral_yellow",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "dark",
+     "preview": [
+      "#1b1917",
+      "#d2c4b4",
+      "#a49d95",
+      "#fff9e7",
+      "#ece4de"
+     ]
+    },
+    {
+     "id": "gruvbox-light",
+     "name": "Light",
+     "seed": "#b57614",
+     "seed_name": "Light medium faded_yellow",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "light",
+     "preview": [
+      "#fbebdd",
+      "#7f571f",
+      "#715b41",
+      "#5c6330",
+      "#3b3125"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "everforest",
+   "name": "Everforest",
+   "source": "https://github.com/sainnhe/everforest (autoload/everforest.vim)",
+   "default": "everforest-green",
+   "presets": [
+    {
+     "id": "everforest-green",
+     "name": "Forest",
+     "seed": "#a7c080",
+     "seed_name": "Dark medium green",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#181b13",
+      "#bacd9a",
+      "#c0caac",
+      "#fff6df",
+      "#e4e7d7"
+     ]
+    },
+    {
+     "id": "everforest-soft",
+     "name": "Soft",
+     "seed": "#a7c080",
+     "seed_name": "Dark medium green",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "dark",
+     "preview": [
+      "#191a17",
+      "#c5c8b9",
+      "#9e9e97",
+      "#edffdf",
+      "#e7e5df"
+     ]
+    },
+    {
+     "id": "everforest-aqua",
+     "name": "Aqua",
+     "seed": "#83c092",
+     "seed_name": "Dark medium aqua",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#1d201d",
+      "#9edcac",
+      "#b4cdb6",
+      "#ffbdc6",
+      "#e1e3de"
+     ]
+    },
+    {
+     "id": "everforest-orange",
+     "name": "Autumn",
+     "seed": "#e69875",
+     "seed_name": "Dark medium orange",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#211713",
+      "#f8b89d",
+      "#e6bead",
+      "#fff2da",
+      "#f9e1d7"
+     ]
+    },
+    {
+     "id": "everforest-light",
+     "name": "Light",
+     "seed": "#8da101",
+     "seed_name": "Light medium green",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "light",
+     "preview": [
+      "#f5f4e5",
+      "#60692d",
+      "#63674b",
+      "#79612a",
+      "#37392c"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dracula",
+   "name": "Dracula",
+   "source": "https://draculatheme.com/spec",
+   "default": "dracula-purple",
+   "presets": [
+    {
+     "id": "dracula-purple",
+     "name": "Purple",
+     "seed": "#bd93f9",
+     "seed_name": "Dracula purple",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#211e25",
+      "#d7baff",
+      "#d3beeb",
+      "#cccc47",
+      "#e8e0e9"
+     ]
+    },
+    {
+     "id": "dracula-pink",
+     "name": "Pink",
+     "seed": "#ff79c6",
+     "seed_name": "Dracula pink",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#271d21",
+      "#ffafd7",
+      "#f9b2d5",
+      "#91da56",
+      "#f1dee4"
+     ]
+    },
+    {
+     "id": "dracula-cyan",
+     "name": "Cyan",
+     "seed": "#8be9fd",
+     "seed_name": "Dracula cyan",
+     "type": "scheme-content",
+     "style": "Content",
+     "mode": "dark",
+     "preview": [
+      "#1c2022",
+      "#eafbff",
+      "#aaccd5",
+      "#fdf5ff",
+      "#dfe3e4"
+     ]
+    },
+    {
+     "id": "dracula-vivid",
+     "name": "Vivid",
+     "seed": "#bd93f9",
+     "seed_name": "Dracula purple",
+     "type": "scheme-rainbow",
+     "style": "Rainbow",
+     "mode": "dark",
+     "preview": [
+      "#1f1f1f",
+      "#d7baff",
+      "#cec2da",
+      "#f2b7c2",
+      "#e2e2e2"
+     ]
+    },
+    {
+     "id": "dracula-alucard",
+     "name": "Alucard",
+     "seed": "#644ac9",
+     "seed_name": "Alucard purple",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "light",
+     "preview": [
+      "#f1ecf6",
+      "#61588a",
+      "#615c72",
+      "#795273",
+      "#33313a"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "solarized",
+   "name": "Solarized",
+   "source": "https://github.com/altercation/solarized (README)",
+   "default": "solarized-blue",
+   "presets": [
+    {
+     "id": "solarized-blue",
+     "name": "Blue",
+     "seed": "#268bd2",
+     "seed_name": "Dark blue",
+     "type": "scheme-tonal-spot",
+     "style": "Tonal",
+     "mode": "dark",
+     "preview": [
+      "#161a1f",
+      "#accaea",
+      "#b9c8da",
+      "#d4cfff",
+      "#e1e6ef"
+     ]
+    },
+    {
+     "id": "solarized-cyan",
+     "name": "Cyan",
+     "seed": "#2aa198",
+     "seed_name": "Dark cyan",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#1b2120",
+      "#6cd8ce",
+      "#a7cec9",
+      "#ffb599",
+      "#dfe4e2"
+     ]
+    },
+    {
+     "id": "solarized-yellow",
+     "name": "Yellow",
+     "seed": "#b58900",
+     "seed_name": "Dark yellow",
+     "type": "scheme-fidelity",
+     "style": "Faithful",
+     "mode": "dark",
+     "preview": [
+      "#231f17",
+      "#f2bf43",
+      "#dfc38a",
+      "#abc7ff",
+      "#ebe1d3"
+     ]
+    },
+    {
+     "id": "solarized-magenta",
+     "name": "Magenta",
+     "seed": "#d33682",
+     "seed_name": "Dark magenta",
+     "type": "scheme-expressive",
+     "style": "Expressive",
+     "mode": "dark",
+     "preview": [
+      "#2a121b",
+      "#feacc9",
+      "#b0cccb",
+      "#81fff8",
+      "#ffdde6"
+     ]
+    },
+    {
+     "id": "solarized-light",
+     "name": "Light",
+     "seed": "#268bd2",
+     "seed_name": "Light blue",
+     "type": "scheme-neutral",
+     "style": "Soft",
+     "mode": "light",
+     "preview": [
+      "#efedef",
+      "#5a5f66",
+      "#5e5f62",
+      "#575e78",
+      "#313234"
+     ]
+    }
+   ]
+  }
+ ]
+}
