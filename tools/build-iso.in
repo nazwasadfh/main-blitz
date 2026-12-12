@@ -601,7 +601,7 @@ aur_fetch() {
 }
 
 declare -A BR_BUILT=()   # recipe dir -> 1 (this run)
-BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); WH_BUILT=0
+BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); WH_BUILT=0; HYPRPM_DEPS=()
 
 # build_recipe <chroot dir> [depth]: build the AUR dependencies it needs first (recursively), then the recipe.
 # Skipped when the recipe (and, for AUR, its git head) did not change since the last successful build.
@@ -725,10 +725,17 @@ build_hyprpm() {
     elif [[ -d $BUILD_ROOT/home/builder/.local/share/hyprpm ]]; then state=/home/builder/.local/share/hyprpm; layout=xdg-data
     else warn "hyprpm left no state directory"; return 1; fi
     hv=$(br pacman -Q hyprland | awk '{ print $2 }')
+    # the packages of the libraries the plugins are linked against (hyprflow: lua 5.4 ...). In the build chroot they
+    # came along as build dependencies; the installed system must get them too, or Hyprland cannot load the plugin
+    # ("liblua5.4.so.5.4: cannot open shared object file") - they go into the ISO and are installed with ii's packages.
+    # shellcheck disable=SC2016
+    mapfile -t HYPRPM_DEPS < <(br bash -c 'find "$1" -name "*.so" -type f -print0 | xargs -0 -r ldd 2>/dev/null \
+        | awk '\''$2 == "=>" && $3 ~ /^\// { print $3 }'\'' | sort -u | xargs -r pacman -Qoq 2>/dev/null | sort -u' _ "$state")
+    info "libraries of the plugins come from: ${HYPRPM_DEPS[*]:-(nothing extra)}"
     mkdir -p "$PREBUILT"
     tar -C "$BUILD_ROOT$(dirname "$state")" --numeric-owner --zstd -cf "$PREBUILT/hyprpm.tar.zst" "$(basename "$state")"
-    printf 'HYPRPM_LAYOUT=%s\nHYPRPM_STATE=%s\nHYPRPM_HYPRLAND=%s\nHYPRPM_UID=%s\n' \
-        "$layout" "$state" "$hv" "$(br id -u builder)" >"$PREBUILT/hyprpm.info"
+    printf 'HYPRPM_LAYOUT=%s\nHYPRPM_STATE=%s\nHYPRPM_HYPRLAND=%s\nHYPRPM_UID=%s\nHYPRPM_DEPS="%s"\n' \
+        "$layout" "$state" "$hv" "$(br id -u builder)" "${HYPRPM_DEPS[*]}" >"$PREBUILT/hyprpm.info"
     info "hyprpm plugins built for Hyprland $hv ($layout)"
 }
 
@@ -748,12 +755,12 @@ build_wall_hunt() {
 }
 
 prebuild() {
-    BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); WH_BUILT=0
+    BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); WH_BUILT=0; HYPRPM_DEPS=()
     rm -f "$PREBUILT"/*.info
     buildroot_prepare
     build_keyring_pkg
     build_ii_packages
-    build_wall_hunt || BR_FAILED+=(wall-hunt)
+    build_wall_hunt || { BR_FAILED+=(wall-hunt); warn "wall-hunt is NOT in this ISO: the default wallpaper will be the dots' ~/Photos/wall.jpg instead of eye-of-yhwh (log: $STATE_DIR/build-wall-hunt.log)"; }
     build_python  || BR_FAILED+=(python)
     build_hyprpm  || BR_FAILED+=(hyprpm-plugins)
     buildroot_umount
@@ -767,7 +774,10 @@ write_ii_packages() {
         echo "BA_II_PKGS=("
         for p in "${II_BUILT_NAMES[@]}" "${II_EXTRA_PKGS[@]}"; do echo "    $p"; done
         ((${WH_BUILT:-0})) && echo "    wall-hunt"
+        echo "    # runtime libraries of the prebuilt Hyprland plugins"
+        for p in "${HYPRPM_DEPS[@]}"; do echo "    $p"; done
         echo ")"
+        echo "BA_WALLHUNT_BUILT=${WH_BUILT:-0}"
     } >"$out"
 }
 

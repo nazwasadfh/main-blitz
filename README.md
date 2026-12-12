@@ -370,8 +370,14 @@ is collected for the final summary.
 `revolt plugins` (in the Hyprland session, as your user) shows each plugin hyprpm has enabled and whether the running
 Hyprland really has it: it asks Hyprland to load the plugin's `.so` (a loaded one is refused harmlessly, a missing one
 gets loaded now or Hyprland prints why not - e.g. built for another Hyprland, or "requires the OpenGL renderer").
-`revolt plugins fix` rebuilds the headers and plugins for the installed Hyprland (`revolt-hyprpm-setup --update`) and
-checks again. A plugin that does not load turns its `plugin = { <name> = {...} }` settings into config errors; guard
+`revolt plugins fix`: a plugin linked against a library that is gone (e.g. hyprflow: `liblua5.4.so.5.4`) gets that
+library's package installed (`pacman -F`) and is loaded again; otherwise the headers and all plugins are rebuilt for the
+installed Hyprland (`revolt-hyprpm-setup --update`, `hyprpm update -f`) and checked again. `revolt-hyprpm-setup` marks
+the packages of the plugins' libraries as explicitly installed, so cleaning orphans does not remove them.
+build-iso records those packages for the prebuilt plugins (hyprflow needs lua 5.4, which in the build chroot only came
+as a build dependency) in `hyprpm.info` and adds them to ii's package list, so they are on the ISO and get installed;
+after restoring the plugins the installer checks each one with `ldd` and rebuilds them if a library is still missing.
+A plugin that does not load turns its `plugin = { <name> = {...} }` settings into config errors; guard
 them with `if hl.plugin.<name> then hl.config({ plugin = { <name> = {...} } }) end` (Hyprland reads the config again
 after a plugin loads).
 

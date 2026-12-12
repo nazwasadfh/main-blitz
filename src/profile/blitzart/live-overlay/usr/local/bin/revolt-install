@@ -1266,7 +1266,7 @@ ii_failure_summary() {
 # prebuilt hyprpm state -> the new user ($1). Paths inside it name the build user: rewritten.
 hyprpm_restore() {
     local u=$1 info=$SHARE/prebuilt/hyprpm.info parent dst tmp uid gid
-    local HYPRPM_LAYOUT="" HYPRPM_STATE="" HYPRPM_HYPRLAND="" HYPRPM_UID=""
+    local HYPRPM_LAYOUT="" HYPRPM_STATE="" HYPRPM_HYPRLAND="" HYPRPM_UID="" HYPRPM_DEPS=""
     [[ -f $info && -f $SHARE/prebuilt/hyprpm.tar.zst ]] || return 1
     # shellcheck source=/dev/null
     . "$info"
@@ -1286,7 +1286,14 @@ hyprpm_restore() {
     find "$MNT$dst" -uid "$HYPRPM_UID" -exec chown -h "$uid:$gid" {} +
     [[ $HYPRPM_LAYOUT == xdg-data ]] && ach chown "$u:$u" "/home/$u/.local" "/home/$u/.local/share"
     HYPRPM_BUILT_FOR=$HYPRPM_HYPRLAND
+    HYPRPM_RUNTIME_DEPS=$HYPRPM_DEPS HYPRPM_DIR=$dst
     return 0
+}
+
+# libraries the plugins need that the new system does not have ("libX.so => not found" for ldd)
+hyprpm_missing_libs() {
+    # shellcheck disable=SC2016
+    ach bash -c 'find "$1" -name "*.so" -type f -print0 | xargs -0 -r ldd 2>/dev/null | awk '\''$3 == "not" { print $1 }'\'' | sort -u' _ "$1"
 }
 
 phase_hyprpm() { # graphical option only (after the final update)
@@ -1294,9 +1301,22 @@ phase_hyprpm() { # graphical option only (after the final update)
     local u=$USER_NAME rc mode="" now
     install -Dm755 "$SHARE/revolt-hyprpm-setup" "$MNT/usr/local/bin/revolt-hyprpm-setup"
     install -Dm644 "$SHARE/hyprpm-plugins.list" "$MNT/usr/local/share/revolt-os/hyprpm-plugins.list"
-    HYPRPM_BUILT_FOR=""
+    HYPRPM_BUILT_FOR="" HYPRPM_RUNTIME_DEPS="" HYPRPM_DIR=""
+    local -a miss
     now=$(ach pacman -Q hyprland 2>/dev/null | awk '{ print $2 }')
     if hyprpm_restore "$u"; then
+        # every library a plugin is linked against must be here, or Hyprland refuses that plugin at login
+        mapfile -t miss < <(hyprpm_missing_libs "$HYPRPM_DIR")
+        if ((${#miss[@]})) && [[ -n $HYPRPM_RUNTIME_DEPS ]]; then
+            info "the plugins need: ${miss[*]} - installing: $HYPRPM_RUNTIME_DEPS"
+            # shellcheck disable=SC2086
+            tpac_each $HYPRPM_RUNTIME_DEPS || true
+            mapfile -t miss < <(hyprpm_missing_libs "$HYPRPM_DIR")
+        fi
+        if ((${#miss[@]})); then
+            warn "Hyprland plugins: missing libraries ${miss[*]} - rebuilding the plugins against this system"
+            now=rebuild
+        fi
         if [[ $now == "$HYPRPM_BUILT_FOR" ]]; then
             ach install -d -o "$u" -g "$u" "/home/$u/.local/state/revolt"
             ach runuser -u "$u" -- touch "/home/$u/.local/state/revolt/hyprpm.ok"
@@ -1304,7 +1324,7 @@ phase_hyprpm() { # graphical option only (after the final update)
             return 0
         fi
         mode=--update
-        info "Hyprland was updated ($HYPRPM_BUILT_FOR -> $now): rebuilding the plugins"
+        [[ $now == rebuild ]] || info "Hyprland was updated ($HYPRPM_BUILT_FOR -> $now): rebuilding the plugins"
     fi
     if ((!NET)); then
         warn "Hyprland plugins: not prebuilt for this Hyprland and no network. After the first boot, online, as $u: revolt-hyprpm-setup"
@@ -1319,7 +1339,7 @@ phase_hyprpm() { # graphical option only (after the final update)
         return 0
     fi
     mkdir -p "$MNT/var/log"; : >"$MNT/var/log/revolt-hyprpm.log"
-    artix-chroot "$MNT" runuser -l "$u" -c "revolt-hyprpm-setup $mode" 2>&1 </dev/null | tee -a "$MNT/var/log/revolt-hyprpm.log"
+    artix-chroot "$MNT" runuser -l "$u" -c "REVOLT_HYPRPM_FORCE=1 revolt-hyprpm-setup $mode" 2>&1 </dev/null | tee -a "$MNT/var/log/revolt-hyprpm.log"
     rc=${PIPESTATUS[0]}
     ii_cleanup; trap - EXIT INT TERM
     if ((rc != 0)); then
@@ -1403,7 +1423,13 @@ phase_ii() { # graphical option only (runs AFTER the full upgrade)
 gui_wallpaper() {
     local u=$1
     msg "Wallpaper: wall-hunt live scenes (default: eye-of-yhwh)"
-    ach pacman -Q wall-hunt >/dev/null 2>&1 || warn "wall-hunt is not installed (not built into this ISO) - default wallpaper: ~/Photos/wall.jpg"
+    if ! ach pacman -Q wall-hunt >/dev/null 2>&1; then
+        if iso_pkg wall-hunt || ((NET)); then tpac wall-hunt >/dev/null 2>&1 || true; fi
+        if ! ach pacman -Q wall-hunt >/dev/null 2>&1; then
+            if iso_pkg wall-hunt; then warn "wall-hunt is on the ISO but could not be installed - default wallpaper: ~/Photos/wall.jpg"
+            else warn "wall-hunt is not on this ISO (build-iso could not build it: see its build-wall-hunt.log) - default wallpaper: ~/Photos/wall.jpg"; fi
+        fi
+    fi
     artix-chroot "$MNT" runuser -u "$u" -- env HOME="/home/$u" PATH=/usr/local/bin:/usr/bin \
         revolt wpapermgr integrate --install 2>&1 | sed 's/^/  /' \
         || warn "wallpaper setup failed - after logging in run: revolt wpapermgr integrate --install"
