@@ -31,6 +31,11 @@ BA_BASE_PKGS=(
 
 # firewall (installer option "Firewall", on by default): nftables with Revolt's ruleset, started by dinit
 BA_FIREWALL_PKGS=(nftables nftables-dinit)
+# DMA protection: bolt = Thunderbolt/USB4 device authorization (boltctl), started by D-Bus when needed
+BA_DMA_PKGS=(bolt)
+# kernel parameters of the DMA protection: the IOMMU on and strict (devices can only reach the memory the kernel maps
+# for them), no passthrough, every device isolated (AMD), and no bus mastering in the window before the IOMMU is up
+BA_DMA_CMDLINE="intel_iommu=on amd_iommu=force_isolation iommu=force iommu.passthrough=0 iommu.strict=1 efi=disable_early_pci_dma"
 
 # every kernel offered by the installer (+ headers for DKMS) - all cached in the ISO
 # ("name|description" for the installer's checklist)
@@ -48,6 +53,8 @@ BA_KERNELS=(); for _k in "${BA_KERNEL_CHOICES[@]}"; do BA_KERNELS+=("${_k%%|*}")
 BA_DRIVER_CHOICES=(
     "mesa,vulkan-radeon,lib32-mesa,lib32-vulkan-radeon,vulkan-icd-loader,lib32-vulkan-icd-loader|AMD graphics (Mesa, Vulkan)"
     "mesa,vulkan-intel,intel-media-driver,lib32-mesa,lib32-vulkan-intel,vulkan-icd-loader,lib32-vulkan-icd-loader|Intel graphics (Mesa, Vulkan, VA-API)"
+    # (the installer turns nvidia-open-dkms into the prebuilt nvidia-open / nvidia-open-lts for linux / linux-lts,
+    #  so nothing is compiled; DKMS stays only for linux-zen / linux-hardened)
     "nvidia-open-dkms,nvidia-utils,lib32-nvidia-utils,nvidia-settings,egl-wayland|NVIDIA graphics (open kernel modules, Turing+)"
 )
 # "pkg[,pkg...]|description|category" - the installer shows one checklist per category
@@ -97,8 +104,10 @@ BA_GUI_PKGS=(
     hyprland hyprpm ninja xdg-desktop-portal-hyprland hyprlock hypridle qt5-wayland qt6-wayland qt6-svg
     # hyprpm (headers + plugins are prebuilt in the ISO, rebuilt after a Hyprland upgrade): hyprpm's own list
     # (cmake cpio hyprwayland-scanner pkg-config g++ gcc git) + Hyprland's optional deps for plugins
-    # (glaze hyprland-protocols meson) + ninja xorgproto; lua/pango/libinput/... for the plugins themselves
-    cmake cpio meson glaze hyprland-protocols hyprwayland-scanner xorgproto gcc make pkgconf git python lua sudo
+    # (glaze hyprland-protocols meson) + ninja xorgproto; lua/pango/libinput/... for the plugins themselves.
+    # lua54: hyprflow links Lua 5.4 (pkg-config lua5.4 -> liblua5.4.so.5.4); Arch's `lua` is a newer Lua, 5.4 is lua54.
+    # Without it Hyprland refuses hyprflow at login ("liblua5.4.so.5.4: cannot open shared object file").
+    cmake cpio meson glaze hyprland-protocols hyprwayland-scanner xorgproto gcc make pkgconf git python lua lua54 sudo
     wl-clipboard playerctl brightnessctl swaybg
     # dark theme: GTK (Adwaita-dark), Qt6 + KDE apps (plasma-integration reads kdeglobals = BreezeDark), dconf default
     gnome-themes-extra adwaita-icon-theme plasma-integration breeze breeze-icons
@@ -129,10 +138,13 @@ ba_kernel_pkgs() { local k; for k in "${BA_KERNELS[@]}"; do printf '%s\n' "$k" "
 # the essential part of the offline repo (build-iso fails if one of these does not exist)
 ba_core_offline_pkgs() {
     printf '%s\n' "${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}" "${BA_GUI_PKGS[@]}" "${BA_II_PKGS[@]}" \
-        "${BA_REPO_KEYRING_PKGS[@]}" "${BA_REPO_PKGS[@]}" "${BA_FIREWALL_PKGS[@]}"
+        "${BA_REPO_KEYRING_PKGS[@]}" "${BA_REPO_PKGS[@]}" "${BA_FIREWALL_PKGS[@]}" "${BA_DMA_PKGS[@]}"
     ba_kernel_pkgs
 }
 # the optional part: catalogue packages (a renamed/removed one is only a warning)
-ba_optional_offline_pkgs() { ba_choice_pkgs "${BA_DRIVER_CHOICES[@]}" "${BA_EXTRA_CHOICES[@]}"; }
+ba_optional_offline_pkgs() {
+    ba_choice_pkgs "${BA_DRIVER_CHOICES[@]}" "${BA_EXTRA_CHOICES[@]}"
+    echo nvidia-open; echo nvidia-open-lts   # the prebuilt modules the installer uses instead of nvidia-open-dkms
+}
 # everything that goes into the offline repo (dependencies are resolved by build-iso)
 ba_all_offline_pkgs() { ba_core_offline_pkgs; ba_optional_offline_pkgs; }

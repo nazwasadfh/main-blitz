@@ -38,11 +38,14 @@ SKIP_PKGS=" "      # offline: additional packages the user chose to leave out (n
 EXTRA_SEL=()       # picked from the catalogue (packages.sh: BA_DRIVER_CHOICES / BA_EXTRA_CHOICES), as "d<n>" / "a<n>"
 GUI=1      # "Graphical stuff", default Yes
 NET=0      # internet reachable (checked at start, re-checked from the menu)
-UPGRADE=1  # with network: update to the newest packages at the end of the installation
+UPGRADE=0  # "Update at the end": off by default - the ISO's packages are one consistent set, and everything prebuilt
+           # for it (Hyprland plugins, quickshell, Python) matches them, so nothing is compiled during the installation.
+           # On: newer packages, but a newer Hyprland means the plugins are built at the first login. Later: revolt update
 LUKS=1; LUKS_PW=""     # "Encryption": LUKS2 under the btrfs root (default on; the passphrase must be set before Install)
 SWAP_MODE=zram         # "Swap": zram (default) | file (swapfile in its own @swap subvolume) | none
 SWAP_GB=""             # swapfile size, GiB (default: RAM size, at most 16)
 FIREWALL=1             # "Firewall": nftables, incoming blocked (default on)
+DMA=1                  # "DMA protection": IOMMU strict + isolation, FireWire off, Thunderbolt authorization (default on)
 ROOT_DEV=""            # the device btrfs is made on: the root partition, or /dev/mapper/cryptroot
 
 # ---------------------------------------------------------------- helpers
@@ -241,10 +244,24 @@ choice_pkgs() {
 # all additional packages: catalogue picks + typed ones (one per line, unique)
 extra_pkgs() {
     local k x; local -a typed
-    for k in "${EXTRA_SEL[@]}"; do choice_pkgs "$k"; done
+    for k in "${EXTRA_SEL[@]}"; do choice_pkgs "$k"; done | nvidia_prebuilt
     read -ra typed <<<"$EXTRA_PKGS"
     for x in "${typed[@]}"; do echo "$x"; done
 } 2>/dev/null
+# nvidia-open-dkms compiles its kernel module during the installation (for every kernel). Arch has it prebuilt for
+# linux (nvidia-open) and linux-lts (nvidia-open-lts): those are used; DKMS only for the other kernels (zen, hardened).
+nvidia_prebuilt() {
+    local p k dkms=0
+    while IFS= read -r p; do
+        if [[ $p == nvidia-open-dkms ]]; then
+            for k in "${KERNELS[@]}"; do
+                case $k in linux) echo nvidia-open ;; linux-lts) echo nvidia-open-lts ;; *) dkms=1 ;; esac
+            done
+            ((dkms)) && echo nvidia-open-dkms
+        else echo "$p"; fi
+    done
+    return 0
+}
 extra_summary() {
     local n; n=$(extra_pkgs | sort -u | grep -c .) || true
     ((n)) && echo "$n packages" || echo none
@@ -425,8 +442,9 @@ main_menu() {
         if ((!LUKS)); then luks_s=No; elif [[ -n $LUKS_PW ]]; then luks_s="LUKS2"; else luks_s="LUKS2 - passphrase not set"; fi
         case $SWAP_MODE in zram) swap_s="zram (in RAM)" ;; file) swap_s="swapfile ${SWAP_GB:-?} GiB" ;; *) swap_s=none ;; esac
         ((FIREWALL)) && fw_s="On (incoming blocked)" || fw_s=Off
+        local dma_s; ((DMA)) && dma_s="On (IOMMU)" || dma_s=Off
         choice=$(DLG --stdout --title "Revolt" --cancel-label "Abort" --menu \
-            "Configure the installation, then choose >> Install." 24 76 16 \
+            "Configure the installation, then choose >> Install." 25 76 17 \
             1 "Hostname              [$HOSTNAME_V]" \
             2 "Disk configuration    [$disk_s]" \
             3 "Kernels               [${KERNELS[*]}]" \
@@ -439,6 +457,7 @@ main_menu() {
             e "Encryption            [$luks_s]" \
             w "Swap                  [$swap_s]" \
             f "Firewall              [$fw_s]" \
+            d "DMA protection        [$dma_s]" \
             n "Network               [$net_s]" \
             u "Update at the end     [$upd_s]" \
             i ">> Install" \
@@ -456,8 +475,24 @@ main_menu() {
             e) cfg_luks ;;
             w) cfg_swap ;;
             f) if yesno "Firewall (nftables): block incoming connections, allow outgoing.\nRecommended. Ports can be opened later in /etc/nftables.conf.\n\nEnable the firewall?" "Firewall"; then FIREWALL=1; else FIREWALL=0; fi ;;
+            d) if DLG --title "DMA protection" --yes-label "On" --no-label "Off" --yesno "Protection against DMA attacks (a device on Thunderbolt/USB4, PCIe, ExpressCard or FireWire
+reading or writing the RAM directly - e.g. to take the disk key):\n
+- IOMMU on and strict: a device only reaches the memory the kernel gives it
+  (intel_iommu=on amd_iommu=force_isolation iommu=force iommu.strict=1 ...)
+- no DMA in the moment before the IOMMU is up (efi=disable_early_pci_dma)
+- FireWire off (it has no device authorization)
+- Thunderbolt/USB4: new devices must be authorized (bolt: boltctl)\n
+Also turn on VT-d / AMD-Vi (IOMMU) and \"Kernel DMA Protection\" in the firmware setup.
+Rarely an old device misbehaves with a strict IOMMU - this can be turned off later
+(GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub).\n
+Enable DMA protection?" 22 88; then DMA=1; else DMA=0; fi ;;
             n) nmtui; net_check ;;
-            u) if ((NET)); then UPGRADE=$((!UPGRADE)); else msgbox "Offline: the packages from the ISO are installed.\nUpdate later with: revolt update"; fi ;;
+            u) if ((!NET)); then msgbox "Offline: the packages from the ISO are installed.\nUpdate later with: revolt update"
+               elif DLG --title "Update at the end" --defaultno --yesno "Update to the newest packages at the end of the installation?\n
+No (recommended): the ISO's packages - one consistent set; the prebuilt Hyprland plugins, quickshell and Python
+match it, nothing is compiled, the installation is fast. Update after the first boot: revolt update.\n
+Yes: newer packages now (slower). If Hyprland gets newer, its plugins are built at the first login." 14 86
+               then UPGRADE=1; else UPGRADE=0; fi ;;
             i) validate && return 0 ;;
             0) clear; exit 0 ;;
         esac
@@ -501,6 +536,7 @@ validate() {
     summary+="\nEncrypt:  $( ((LUKS)) && echo 'LUKS2 (root partition)' || echo no)"
     summary+="\nSwap:     $(case $SWAP_MODE in zram) echo zram ;; file) echo "swapfile ${SWAP_GB} GiB" ;; *) echo none ;; esac)"
     summary+="\nFirewall: $( ((FIREWALL)) && echo 'on (incoming blocked)' || echo off)"
+    summary+="\nDMA:      $( ((DMA)) && echo 'protected (IOMMU strict, FireWire off, Thunderbolt authorization)' || echo 'not protected')"
     local nx k p net_list=(); nx=$(extra_pkgs | sort -u | grep -c .) || true
     ((nx)) && summary+="\nExtra:    $nx packages ($(extra_summary))"
     for k in "${KERNELS[@]}"; do iso_all "$k" "$k-headers" || net_list+=("$k"); done
@@ -899,11 +935,28 @@ EOF
         *)    info "swap: none" ;;
     esac
     # the installer's choices, read by `revolt doctor`
-    printf 'SWAP_MODE=%s\nFIREWALL=%s\nLUKS=%s\n' "$SWAP_MODE" "$FIREWALL" "$LUKS" | install -Dm644 /dev/stdin "$MNT/etc/revolt-os/install.conf"
+    printf 'SWAP_MODE=%s\nFIREWALL=%s\nLUKS=%s\nDMA=%s\n' "$SWAP_MODE" "$FIREWALL" "$LUKS" "$DMA" | install -Dm644 /dev/stdin "$MNT/etc/revolt-os/install.conf"
 
     # QUIC (cloudflared's default transport, HTTP/3 in browsers) wants bigger UDP buffers than the kernel default;
     # without them cloudflared logs "failed to sufficiently increase receive buffer size" (quic-go's recommended values)
     install -Dm644 /dev/stdin "$MNT/etc/sysctl.d/99-revolt-net.conf" <<<$'net.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000'
+
+    if ((DMA)); then
+        msg "DMA protection (IOMMU, FireWire off, Thunderbolt authorization)"
+        # FireWire can DMA without any authorization step: its modules are never loaded (also not by udev)
+        install -Dm644 /dev/stdin "$MNT/etc/modprobe.d/revolt-dma.conf" <<'EOF'
+# Revolt DMA protection: FireWire (IEEE 1394) lets a plugged-in device read/write the RAM - never load it.
+# Remove this file if you really need a FireWire device.
+install firewire-core /bin/false
+install firewire-ohci /bin/false
+install firewire-sbp2 /bin/false
+install firewire-net /bin/false
+install ohci1394 /bin/false
+install sbp2 /bin/false
+EOF
+        tpac_each "${BA_DMA_PKGS[@]}" || warn "bolt could not be installed - Thunderbolt devices are not authorized by Revolt"
+        # the kernel parameters are set in phase_boot (GRUB_CMDLINE_LINUX_DEFAULT)
+    fi
 
     if ((FIREWALL)); then
         msg "Firewall (nftables)"
@@ -1323,28 +1376,16 @@ phase_hyprpm() { # graphical option only (after the final update)
             ok "Hyprland plugins: prebuilt for Hyprland $now (hyprflow, dynamic-cursors, hy3, hyprfocus, HyprWindowShade)"
             return 0
         fi
-        mode=--update
-        [[ $now == rebuild ]] || info "Hyprland was updated ($HYPRPM_BUILT_FOR -> $now): rebuilding the plugins"
+        [[ $now == rebuild ]] || info "Hyprland was updated during the installation ($HYPRPM_BUILT_FOR -> $now)"
     fi
-    if ((!NET)); then
-        warn "Hyprland plugins: not prebuilt for this Hyprland and no network. After the first boot, online, as $u: revolt-hyprpm-setup"
-        return 0
-    fi
-    msg "Building Hyprland plugins with hyprpm - this compiles, it takes a while"
-    trap ii_cleanup EXIT
-    trap 'ii_cleanup; exit 130' INT TERM
-    if ! install_sudo_grant "$u"; then
-        trap - EXIT INT TERM
-        warn "hyprpm plugins NOT installed. After the first boot, as $u: revolt-hyprpm-setup"
-        return 0
-    fi
-    mkdir -p "$MNT/var/log"; : >"$MNT/var/log/revolt-hyprpm.log"
-    artix-chroot "$MNT" runuser -l "$u" -c "REVOLT_HYPRPM_FORCE=1 revolt-hyprpm-setup $mode" 2>&1 </dev/null | tee -a "$MNT/var/log/revolt-hyprpm.log"
-    rc=${PIPESTATUS[0]}
-    ii_cleanup; trap - EXIT INT TERM
-    if ((rc != 0)); then
-        warn "some Hyprland plugins were not installed (log: /var/log/revolt-hyprpm.log on the new system)."
-        warn "after the first boot, as $u: revolt-hyprpm-setup   (it is safe to re-run)"
+    # Nothing is compiled during the installation: the plugins are built at the first login instead - `revolt login`
+    # (started by the shell) opens a terminal that runs `revolt plugins fix` (it asks for the password once).
+    ach install -d -o "$u" -g "$u" "/home/$u/.local/state/revolt"
+    ach runuser -u "$u" -- touch "/home/$u/.local/state/revolt/hyprpm.pending"
+    if ((NET)); then
+        warn "Hyprland plugins: not prebuilt for this Hyprland - they are built at the first login (a terminal opens)"
+    else
+        warn "Hyprland plugins: not prebuilt for this Hyprland - built at the first login when online (or: revolt plugins fix)"
     fi
     return 0
 }
@@ -1485,7 +1526,7 @@ phase_boot() {
     local g="$MNT/etc/default/grub"
     sed -i -E \
         -e 's|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR="Revolt"|' \
-        -e 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"|' \
+        -e "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3 quiet$( ((DMA)) && echo " $BA_DMA_CMDLINE")\"|" \
         -e 's|^#?GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|' "$g"
     grub_set() { # key value - replace (also if commented out) or append
         if grep -qE "^#?$1=" "$g"; then sed -i -E "s|^#?$1=.*|$1=$2|" "$g"; else echo "$1=$2" >>"$g"; fi
@@ -1531,7 +1572,7 @@ phase_boot() {
 do_install() {
     # "function|title" - the graphical phases only when chosen
     local -a plan=("phase_disk|Disk" "phase_base|Base system" "phase_configure|Configuring the system"
-                   "phase_security|Swap and firewall" "phase_repos|Repositories (chaotic-aur, blackarch)")
+                   "phase_security|Swap, firewall, DMA protection" "phase_repos|Repositories (chaotic-aur, blackarch)")
     ((GUI)) && plan+=("phase_gui|Graphical stack" "phase_ii_deps|illogical-impulse packages")
     plan+=("phase_extra|Additional packages (from the ISO)" "phase_upgrade|Update to the newest packages"
            "phase_online|Packages from the network")

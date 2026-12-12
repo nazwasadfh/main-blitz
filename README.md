@@ -159,7 +159,7 @@ an engraved eye that follows the cursor, blinks, reacts to clicks) on the GPU, a
 
     revolt wp                      # status: current wallpaper, scene running/paused, integration, palette
     revolt wp list                 # scenes + images of the picker folder (* = current)
-    revolt wp set eye-of-revolt    # a scene name, or any image / video / .lwall file
+    revolt wp set eye-of-yhwh      # a scene name, or any image / video / .lwall file
     revolt wp default              # back to eye-of-yhwh
     revolt wp random [scene|image]
     revolt wp pause | resume | toggle | stop | start
@@ -239,12 +239,15 @@ Order (one `[####....] n/N` header per phase): disk -> base system -> configurat
 blackarch keyrings/mirrorlists from the ISO, paru) -> graphical stack -> ii packages -> additional packages (ISO) ->
 **update** -> packages from the network -> illogical-impulse files + venv -> Hyprland plugins -> bootloader.
 
-- **Update** (menu: "Update at the end", default Yes, only with network): everything from the ISO is installed first
-  (older, but consistent), then one `pacman -Syu` brings the whole system up to date - never a partial upgrade.
-  After it, only what is not on the ISO is installed, from the mirrors (the ISO's older versions must not downgrade anything).
-  Offline, the ISO's versions stay; update later with `revolt update`.
-- **Hyprland plugins** are prebuilt for the ISO's Hyprland. If the update brought a newer Hyprland they are rebuilt
-  (network); offline nothing needs to be built.
+- **Nothing is compiled or cloned during the installation.** "Update at the end" is **off by default**: the ISO's
+  packages are one consistent set and everything prebuilt for it (Hyprland plugins, quickshell, Python + wheels,
+  wall-hunt) matches them. Update after the first boot: `revolt update`. Turned on, one `pacman -Syu` runs at the end
+  (never a partial upgrade); if that brings a newer Hyprland, the plugins are not built by the installer but at the
+  first login: `revolt login` (started by the wallpaper restore script) opens a terminal running `revolt plugins fix`.
+- **NVIDIA**: the catalogue's `nvidia-open-dkms` becomes the prebuilt `nvidia-open` (linux) / `nvidia-open-lts`
+  (linux-lts), both on the ISO - no DKMS build; DKMS only for linux-zen / linux-hardened.
+- **Hyprland plugins** are prebuilt for the ISO's Hyprland, together with their runtime libraries (hyprflow: `lua54`,
+  Lua 5.4 - Arch's `lua` is a newer Lua; missing it made Hyprland refuse hyprflow).
 - At the end: a summary dialog (time, number of warnings, a button that lists them); the log is copied to
   `/var/log/revolt-install.log` on the new system.
 
@@ -295,6 +298,14 @@ password. The user created by the installer is a member; add others with `sudo g
   working even with an output policy of drop (tested in network namespaces). cloudflared itself is not installed.
   `net.core.rmem_max/wmem_max = 7500000` (QUIC buffers, cloudflared otherwise warns). Examples for SSH server,
   KDE Connect and LocalSend are in the file.
+
+- **DMA protection** (`DMA protection`, default **on**): against devices that read/write the RAM directly (Thunderbolt/
+  USB4, PCIe, ExpressCard, FireWire - e.g. to take the disk key of a running or suspended machine). Kernel parameters
+  `intel_iommu=on amd_iommu=force_isolation iommu=force iommu.passthrough=0 iommu.strict=1 efi=disable_early_pci_dma`
+  (IOMMU on and strict, every device isolated, no bus mastering before the IOMMU is up), FireWire modules never loaded
+  (`/etc/modprobe.d/revolt-dma.conf`), `bolt` for Thunderbolt device authorization (`boltctl`). VT-d / AMD-Vi and
+  "Kernel DMA Protection" must also be on in the firmware setup. `revolt doctor` checks the IOMMU, the parameters,
+  Thunderbolt's DMA protection and FireWire.
 
 The choices are recorded in `/etc/revolt-os/install.conf` for `revolt doctor`.
 

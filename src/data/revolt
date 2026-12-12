@@ -1259,6 +1259,37 @@ health_revolt() {
         if (( H_FIX )); then { dinitctl enable nftables || dinitctl start nftables; } >/dev/null 2>&1 && hres revolt ok "Fixed: nftables started"; fi
     fi
 
+    # DMA protection (IOMMU)
+    local dma iommu_n p
+    dma=$(sed -n 's/^DMA=//p' /etc/revolt-os/install.conf 2>/dev/null)
+    iommu_n=$(find /sys/class/iommu -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
+    if [[ $dma == 0 ]]; then hres revolt skip "DMA protection disabled at installation"
+    else
+        if (( iommu_n )); then hres revolt ok "IOMMU active ($iommu_n unit(s)) - devices only reach memory mapped for them"
+        else
+            hres revolt warn "no active IOMMU - DMA attacks (Thunderbolt, PCIe, FireWire) are not blocked"
+            hfix "turn on VT-d (Intel) / AMD-Vi or IOMMU (AMD) in the firmware setup"
+        fi
+        local miss=()
+        for p in intel_iommu=on amd_iommu=force_isolation iommu=force iommu.strict=1 efi=disable_early_pci_dma; do
+            grep -qw -- "$p" /proc/cmdline || miss+=("$p")
+        done
+        if (( ${#miss[@]} )); then
+            hres revolt warn "DMA kernel parameters missing: ${miss[*]}"
+            hfix "add them to GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub, then: sudo grub-mkconfig -o /boot/grub/grub.cfg"
+        else hres revolt ok "DMA kernel parameters set (strict IOMMU, isolation, no early DMA)"; fi
+        if [[ -r /sys/bus/thunderbolt/devices/domain0/iommu_dma_protection ]]; then
+            if [[ $(cat /sys/bus/thunderbolt/devices/domain0/iommu_dma_protection) == 1 ]]; then hres revolt ok "Thunderbolt: Kernel DMA Protection active"
+            else hres revolt warn "Thunderbolt: Kernel DMA Protection off"; hfix "enable \"Kernel DMA Protection\" / \"Thunderbolt pre-boot ACL\" in the firmware setup"; fi
+            if have boltctl; then hres revolt ok "Thunderbolt devices need authorization (boltctl list / boltctl enroll)"
+            else hres revolt warn "bolt is not installed"; hfix "sudo pacman -S bolt"; fi
+        fi
+        if [[ -f /etc/modprobe.d/revolt-dma.conf ]]; then
+            if lsmod 2>/dev/null | grep -q '^firewire'; then hres revolt warn "FireWire modules are loaded despite revolt-dma.conf"; hfix "reboot"
+            else hres revolt ok "FireWire disabled"; fi
+        fi
+    fi
+
     # encryption
     src=$(findmnt -no SOURCE / | sed 's/\[.*\]//')
     if [[ $(lsblk -no TYPE "$src" 2>/dev/null | head -1) == crypt ]]; then
@@ -1648,7 +1679,7 @@ wp_integrate() { # [--install] [--undo]
 
 wp_start_scene() {
     pkill -f -9 mpvpaper 2>/dev/null
-    setsid -f wall-hunt daemon "$1" --ipc "$WP_SOCK" --accent-from-ii --replace >"$WP_RUN/wall-hunt.log" 2>&1
+    setsid -f wall-hunt daemon "$1" --fps "${WALL_HUNT_FPS:-30}" --ipc "$WP_SOCK" --accent-from-ii --replace >"$WP_RUN/wall-hunt.log" 2>&1
 }
 wp_shell_ready() { # the quickshell config answers its IPC (it is loaded, not just started)
     local d=${WP_QS[0]:-}
@@ -1657,6 +1688,7 @@ wp_shell_ready() { # the quickshell config answers its IPC (it is loaded, not ju
 }
 wp_restore() { # Hyprland login: show the current wallpaper at once; first login: colours through the shell, once
     local cur; cur=$(wp_current)
+    setsid -f /usr/local/bin/revolt login >/dev/null 2>&1   # session jobs (see cmd_login)
     mkdir -p "${WP_STATE_LOG%/*}"
     echo "== $(date '+%F %T') restore: ${cur:-none}$([[ -f $WP_FIRST ]] && echo ' (first login)')" >>"$WP_STATE_LOG"
     # 1) the scene right away - not after the shell (the first login used to wait for it and could show nothing)
@@ -1763,7 +1795,7 @@ Usage: revolt wpapermgr [command]          (also: revolt wallpaper, revolt wp)
 
   status                 current wallpaper, live scene state, integration, palette (default)
   list                   live scenes and the images of the picker folder (* = current)
-  set NAME|FILE          switch: a scene name (eye-of-yhwh, eye-of-revolt ...), an image, a video or a .lwall
+  set NAME|FILE          switch: a scene name (eye-of-yhwh ...), an image, a video or a .lwall
   default                back to the default scene (eye-of-yhwh)
   random [scene|image]   a random one
   pause | resume | toggle   pause the live scene (it freezes, ~0.5% CPU)
@@ -1924,7 +1956,32 @@ pl_fix() {
     fi
     # 2) rebuild the headers and every plugin for the installed Hyprland and its libraries
     REVOLT_HYPRPM_FORCE=1 revolt-hyprpm-setup --update || warn "the rebuild reported problems (above)"
-    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && pl_status
+    if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then pl_status; return; fi
+    return 0
+}
+
+# ======================================================================== login jobs (revolt login)
+# Started at the start of every Hyprland session by the wallpaper restore script (Revolt's, and the ones the shell's
+# patched switchwall.sh writes). Jobs that need the graphical session or the user's password:
+#  - Hyprland plugins marked by the installer (~/.local/state/revolt/hyprpm.pending): a newer Hyprland than the
+#    plugins were prebuilt for - a terminal opens and builds them (`revolt plugins fix`), once.
+cmd_login() {
+    local st=$HOME/.local/state/revolt t
+    ((EUID)) || return 0
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || return 0
+    if [[ -f $st/hyprpm.pending && ! -f ${XDG_RUNTIME_DIR:-/tmp}/revolt-hyprpm.running ]]; then
+        sleep 4   # let the shell come up first
+        for t in kitty foot alacritty; do
+            have "$t" || continue
+            : >"${XDG_RUNTIME_DIR:-/tmp}/revolt-hyprpm.running"
+            setsid -f "$t" --title "Revolt: Hyprland plugins" bash -c '
+                echo "Hyprland was updated: building its plugins for it (once)."; echo
+                revolt plugins fix && rm -f "$HOME/.local/state/revolt/hyprpm.pending"
+                rm -f "${XDG_RUNTIME_DIR:-/tmp}/revolt-hyprpm.running"
+                echo; read -rp "Done - press Enter to close. " _'
+            break
+        done
+    fi
     return 0
 }
 
@@ -2653,6 +2710,7 @@ main() {
         wpapermgr|wallpaper|wall|wp) cmd_wpapermgr "$@" ;;
         plugins|plugin|hyprpm)      cmd_plugins "$@" ;;
         palette|pal|colors|colours) cmd_palette "$@" ;;
+        login)                      cmd_login "$@" ;;
         rollback|rb)                snapshot_restore "$@" ;;
         clean)                      cmd_clean "$@" ;;
         mirrors)                    cmd_mirrors "$@" ;;
