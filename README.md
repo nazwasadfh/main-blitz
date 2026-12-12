@@ -176,15 +176,19 @@ stay in sync. Tested here: package build steps, `integrate` (patch, scenes, defa
 The settings dashboard of the shell (Revolt patch of end4-pC) opens on its own tab, **ReVolt options** (first in the
 rail, before "All"; in "All" its sections come first):
 
+- **Revolt** (top): "Revolt is managed mainly through the revolt CLI" with a `revolt help` button, and tiles: last
+  full update (pacman's log), last snapshot (snapper), kernel, uptime.
 - **Colours**: the Revolt palette card and the Material style.
 - **Wallpaper**: the current wallpaper and the live scene's state; pick a wallpaper, pause / resume, a random scene,
   back to Eye of YHWH; pause switch; frame-rate cap (15 / 30 / 60 / 120, `revolt wpapermgr fps N`).
 - **The eye looks at the terminal** (wall-hunt's `~/.config/wall-hunt/config.toml`, applied live): on/off, where it
-  looks (last line / text cursor / window), when (always / when the mouse stops / after 0.5 s / 2 s), pupil.
+  looks (last line / text cursor / window), when (always / when the mouse stops / after 0.5 s / 2 s), pupil, and
+  "Look away from passwords" (wall-hunt turns the eye away while the focused terminal asks for a password - it only
+  reads the terminal's echo/line-mode settings, never what is typed).
   The last line needs kitty's remote control socket: `revolt wpapermgr kitty` adds `listen_on` to kitty.conf (the
-  System card has a button while it is missing).
+  Wallpaper card has a button while it is missing).
 - **System**: health check (`revolt doctor --json`; last result with its problems, "Check now", "Fix" and the full
-  report in a terminal) and the toolbox: update, snapshots / rollback, Hyprland plugins.
+  report in a terminal).
 - **Firewall ports** (collapsed by default; the arrow opens it, the card grows): the open ports with a Close button
   each, a field for a port or range + TCP / UDP / Both + Open, and one-click chips for SSH, KDE Connect, LocalSend,
   Syncthing, HTTP, HTTPS, Minecraft. Every change runs `pkexec revolt fw open|close ...`: the shell's own polkit
