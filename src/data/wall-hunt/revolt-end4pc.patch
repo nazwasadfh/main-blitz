@@ -1,3 +1,16 @@
+diff --git a/GlobalStates.qml b/GlobalStates.qml
+index bc5fed6..94c1ff7 100644
+--- a/GlobalStates.qml
++++ b/GlobalStates.qml
+@@ -56,7 +56,7 @@ Singleton {
+     property string osdIndicatorType: "volume"
+     property bool barCenterOnly: false
+     property int dashboardPage: 0
+-    property string dashboardGroup: ""
++    property string dashboardGroup: "ReVolt options"   // Revolt patch: the ReVolt options tab first (DashboardSettingsPage)
+     property var frameHover: ({})
+     function setFrameHover(screenName, side, hovered) {
+         const key = `${screenName}:${side}`;
 diff --git a/modules/common/Appearance.qml b/modules/common/Appearance.qml
 index 8b51c6e..651444b 100644
 --- a/modules/common/Appearance.qml
@@ -94,6 +107,602 @@ index 6114776..40c7f5e 100644
                              fillMode: Image.PreserveAspectCrop
                              asynchronous: true
                              cache: true
+diff --git a/modules/ii/settings/DashboardRevoltButton.qml b/modules/ii/settings/DashboardRevoltButton.qml
+new file mode 100644
+index 0000000..6c14cc2
+--- /dev/null
++++ b/modules/ii/settings/DashboardRevoltButton.qml
+@@ -0,0 +1,39 @@
++import QtQuick
++import QtQuick.Layouts
++import qs.modules.common
++import qs.modules.common.widgets
++
++// Revolt patch: a pill button with an icon and a label, for the ReVolt options cards
++RippleButton {
++    id: root
++
++    property string iconName: ""
++    property string label: ""
++    property bool primary: false
++    property var run: null
++
++    implicitHeight: 38
++    horizontalPadding: 14
++    buttonRadius: 19
++    opacity: enabled ? 1 : 0.4
++    colBackground: primary ? Appearance.colors.colPrimary : Appearance.colors.colSecondaryContainer
++    colBackgroundHover: primary ? Appearance.colors.colPrimaryHover : Appearance.colors.colSecondaryContainerHover
++    colRipple: primary ? Appearance.colors.colPrimaryActive : Appearance.colors.colSecondaryContainerActive
++    downAction: () => { if (root.run) Qt.callLater(root.run); }
++
++    contentItem: RowLayout {
++        spacing: 6
++        MaterialSymbol {
++            visible: root.iconName !== ""
++            text: root.iconName
++            iconSize: 18
++            color: root.primary ? Appearance.colors.colOnPrimary : Appearance.colors.colOnSecondaryContainer
++        }
++        StyledText {
++            text: root.label
++            font.pixelSize: Appearance.font.pixelSize.small
++            font.weight: Font.Medium
++            color: root.primary ? Appearance.colors.colOnPrimary : Appearance.colors.colOnSecondaryContainer
++        }
++    }
++}
+diff --git a/modules/ii/settings/DashboardRevoltHealthCard.qml b/modules/ii/settings/DashboardRevoltHealthCard.qml
+new file mode 100644
+index 0000000..50f510b
+--- /dev/null
++++ b/modules/ii/settings/DashboardRevoltHealthCard.qml
+@@ -0,0 +1,116 @@
++import QtQuick
++import QtQuick.Layouts
++import qs.services
++import qs.modules.common
++import qs.modules.common.widgets
++
++// Revolt patch: the health check (revolt doctor) - last result, the problems it found, run again / fix in a terminal
++DashboardCard {
++    id: root
++
++    readonly property var health: RevoltSystem.health
++    readonly property var problems: (health?.checks ?? []).filter(c => c.status === "fail" || c.status === "warn")
++        .sort((a, b) => (a.status === "fail" ? 0 : 1) - (b.status === "fail" ? 0 : 1))
++    readonly property string state: health?.status ?? "none"
++
++    tint: Appearance.colors.colLayer1
++
++    ColumnLayout {
++        anchors.fill: parent
++        anchors.margins: 16
++        spacing: 8
++
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: 12
++
++            MaterialShapeWrappedMaterialSymbol {
++                shape: MaterialShape.Shape.Clover4Leaf
++                text: root.state === "ok" ? "verified_user" : root.state === "none" ? "health_and_safety" : "gpp_maybe"
++                iconSize: 24
++                fill: 1
++                padding: 10
++                color: Appearance.colors.colPrimary
++                colSymbol: Appearance.colors.colOnPrimary
++            }
++
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++                StyledText {
++                    text: Translation.tr("Health check")
++                    font.pixelSize: Appearance.font.pixelSize.larger
++                    font.weight: Font.DemiBold
++                    color: Appearance.colors.colOnLayer1
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: RevoltSystem.checking ? Translation.tr("Checking...")
++                        : root.health === null ? Translation.tr("Not checked yet")
++                        : Translation.tr("%1 ok, %2 warnings, %3 failures - %4").arg(root.health.ok).arg(root.health.warn).arg(root.health.fail).arg(root.health.time ?? "")
++                    elide: Text.ElideRight
++                    font.pixelSize: Appearance.font.pixelSize.smaller
++                    color: Appearance.colors.colSubtext
++                }
++            }
++        }
++
++        // the problems, failures first
++        ColumnLayout {
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++            spacing: 3
++            clip: true
++
++            Repeater {
++                model: root.problems.slice(0, 5)
++                delegate: RowLayout {
++                    required property var modelData
++                    Layout.fillWidth: true
++                    spacing: 6
++                    MaterialSymbol {
++                        text: modelData.status === "fail" ? "error" : "warning"
++                        iconSize: 16
++                        color: modelData.status === "fail" ? Appearance.m3colors.m3error : Appearance.colors.colSubtext
++                    }
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: modelData.message
++                        elide: Text.ElideRight
++                        font.pixelSize: Appearance.font.pixelSize.smaller
++                        color: Appearance.colors.colOnLayer1
++                    }
++                }
++            }
++            StyledText {
++                visible: root.problems.length > 5
++                text: Translation.tr("... and %1 more").arg(root.problems.length - 5)
++                font.pixelSize: Appearance.font.pixelSize.smaller
++                color: Appearance.colors.colSubtext
++            }
++            Item { Layout.fillHeight: true }
++        }
++
++        Flow {
++            Layout.fillWidth: true
++            spacing: 8
++            DashboardRevoltButton {
++                primary: true
++                enabled: !RevoltSystem.checking
++                iconName: "refresh"
++                label: Translation.tr("Check now")
++                run: () => RevoltSystem.runHealth()
++            }
++            DashboardRevoltButton {
++                iconName: "build"
++                label: Translation.tr("Fix (terminal)")
++                run: () => RevoltSystem.terminal("Revolt doctor", "revolt doctor --fix; revolt ui-health >/dev/null")
++            }
++            DashboardRevoltButton {
++                iconName: "list_alt"
++                label: Translation.tr("Full report")
++                run: () => RevoltSystem.terminal("Revolt doctor", "revolt doctor")
++            }
++        }
++    }
++}
+diff --git a/modules/ii/settings/DashboardRevoltPortsCard.qml b/modules/ii/settings/DashboardRevoltPortsCard.qml
+new file mode 100644
+index 0000000..f7aed5d
+--- /dev/null
++++ b/modules/ii/settings/DashboardRevoltPortsCard.qml
+@@ -0,0 +1,215 @@
++import QtQuick
++import QtQuick.Layouts
++import qs.services
++import qs.modules.common
++import qs.modules.common.widgets
++
++// Revolt patch: firewall ports (revolt fw) - collapsed by default; open one by number or with a service chip,
++// close one from the list. Changes go through pkexec: the shell asks for the password.
++DashboardCard {
++    id: root
++
++    readonly property var ports: RevoltSystem.ports
++    property string proto: "tcp"
++
++    tint: Appearance.colors.colLayer1
++
++    function openTyped() {
++        const v = portField.text.trim();
++        if (!/^[0-9]{1,5}(-[0-9]{1,5})?$/.test(v)) {
++            RevoltSystem.fwMessage = Translation.tr("A port (22) or a range (3000-3010), 1-65535");
++            return;
++        }
++        RevoltSystem.fw("open", v + "/" + root.proto);
++        portField.text = "";
++    }
++
++    ColumnLayout {
++        anchors.fill: parent
++        anchors.margins: 16
++        spacing: 10
++
++        // header - the whole row toggles the list
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: 12
++
++            MaterialShapeWrappedMaterialSymbol {
++                shape: MaterialShape.Shape.Cookie6Sided
++                text: "shield"
++                iconSize: 24
++                fill: 1
++                padding: 10
++                color: Appearance.colors.colPrimary
++                colSymbol: Appearance.colors.colOnPrimary
++            }
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++                StyledText {
++                    text: Translation.tr("Firewall ports")
++                    font.pixelSize: Appearance.font.pixelSize.larger
++                    font.weight: Font.DemiBold
++                    color: Appearance.colors.colOnLayer1
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: !RevoltSystem.firewallInstalled ? Translation.tr("The firewall is not installed")
++                        : root.ports.length === 0 ? Translation.tr("No ports open - every incoming connection is blocked")
++                        : Translation.tr("%1 open: %2").arg(root.ports.length).arg(root.ports.map(p => p.port + "/" + p.proto).join(", "))
++                    elide: Text.ElideRight
++                    font.pixelSize: Appearance.font.pixelSize.smaller
++                    color: Appearance.colors.colSubtext
++                }
++            }
++            RippleButton {
++                implicitWidth: 40
++                implicitHeight: 40
++                buttonRadius: 20
++                colBackground: Appearance.colors.colSecondaryContainer
++                colBackgroundHover: Appearance.colors.colSecondaryContainerHover
++                colRipple: Appearance.colors.colSecondaryContainerActive
++                downAction: () => { RevoltSystem.portsExpanded = !RevoltSystem.portsExpanded; }
++                contentItem: MaterialSymbol {
++                    anchors.centerIn: parent
++                    horizontalAlignment: Text.AlignHCenter
++                    text: RevoltSystem.portsExpanded ? "expand_less" : "expand_more"
++                    iconSize: 22
++                    color: Appearance.colors.colOnSecondaryContainer
++                }
++            }
++        }
++
++        // ---- expanded: open a port, services, the list
++        ColumnLayout {
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++            visible: RevoltSystem.portsExpanded
++            enabled: RevoltSystem.firewallInstalled && !RevoltSystem.fwBusy
++            opacity: enabled ? 1 : 0.5
++            spacing: 10
++
++            RowLayout {
++                Layout.fillWidth: true
++                spacing: 8
++
++                MaterialTextField {
++                    id: portField
++                    Layout.preferredWidth: 170
++                    placeholderText: Translation.tr("Port or range")
++                    inputMethodHints: Qt.ImhPreferNumbers
++                    onAccepted: root.openTyped()
++                }
++                Repeater {
++                    model: [{ v: "tcp", n: "TCP" }, { v: "udp", n: "UDP" }, { v: "both", n: Translation.tr("Both") }]
++                    delegate: RippleButton {
++                        required property var modelData
++                        readonly property bool selected: root.proto === modelData.v
++                        implicitHeight: 38
++                        horizontalPadding: 14
++                        buttonRadius: 19
++                        colBackground: selected ? Appearance.colors.colTertiary : Appearance.colors.colSecondaryContainer
++                        colBackgroundHover: selected ? Appearance.colors.colTertiary : Appearance.colors.colSecondaryContainerHover
++                        colRipple: Appearance.colors.colSecondaryContainerActive
++                        downAction: () => { root.proto = modelData.v; }
++                        contentItem: StyledText {
++                            text: modelData.n
++                            horizontalAlignment: Text.AlignHCenter
++                            font.pixelSize: Appearance.font.pixelSize.small
++                            font.weight: Font.Medium
++                            color: parent.selected ? Appearance.colors.colOnTertiary : Appearance.colors.colOnSecondaryContainer
++                        }
++                    }
++                }
++                DashboardRevoltButton {
++                    primary: true
++                    iconName: "add"
++                    label: Translation.tr("Open")
++                    run: () => root.openTyped()
++                }
++                Item { Layout.fillWidth: true }
++            }
++
++            // one click for the usual services (both protocols where they need them)
++            Flow {
++                Layout.fillWidth: true
++                spacing: 6
++                Repeater {
++                    model: RevoltSystem.services
++                    delegate: DashboardRevoltButton {
++                        required property var modelData
++                        iconName: modelData.icon
++                        label: modelData.name
++                        run: () => RevoltSystem.fw("open", modelData.spec)
++                    }
++                }
++            }
++
++            StyledText {
++                Layout.fillWidth: true
++                visible: RevoltSystem.fwBusy || RevoltSystem.fwMessage !== ""
++                text: RevoltSystem.fwBusy ? Translation.tr("Waiting for the password...") : RevoltSystem.fwMessage
++                wrapMode: Text.WordWrap
++                font.pixelSize: Appearance.font.pixelSize.smaller
++                color: Appearance.colors.colSubtext
++            }
++
++            // open ports, each with its close button
++            Repeater {
++                model: root.ports
++                delegate: Rectangle {
++                    required property var modelData
++                    Layout.fillWidth: true
++                    implicitHeight: 38
++                    radius: 19
++                    color: Appearance.colors.colLayer2
++
++                    RowLayout {
++                        anchors.fill: parent
++                        anchors.leftMargin: 14
++                        anchors.rightMargin: 4
++                        spacing: 10
++                        MaterialSymbol {
++                            text: "lock_open"
++                            iconSize: 18
++                            color: Appearance.colors.colPrimary
++                        }
++                        StyledText {
++                            text: modelData.port
++                            font.pixelSize: Appearance.font.pixelSize.normal
++                            font.weight: Font.DemiBold
++                            color: Appearance.colors.colOnLayer2
++                        }
++                        Rectangle {
++                            radius: 8
++                            color: Appearance.colors.colSecondaryContainer
++                            implicitWidth: protoText.implicitWidth + 12
++                            implicitHeight: protoText.implicitHeight + 4
++                            StyledText {
++                                id: protoText
++                                anchors.centerIn: parent
++                                text: modelData.proto.toUpperCase()
++                                font.pixelSize: Appearance.font.pixelSize.smaller
++                                color: Appearance.colors.colOnSecondaryContainer
++                            }
++                        }
++                        StyledText {
++                            Layout.fillWidth: true
++                            text: RevoltSystem.serviceOf(modelData.port, modelData.proto)
++                            elide: Text.ElideRight
++                            font.pixelSize: Appearance.font.pixelSize.small
++                            color: Appearance.colors.colSubtext
++                        }
++                        DashboardRevoltButton {
++                            implicitHeight: 30
++                            iconName: "close"
++                            label: Translation.tr("Close")
++                            run: () => RevoltSystem.fw("close", modelData.port + "/" + modelData.proto)
++                        }
++                    }
++                }
++            }
++            Item { Layout.fillHeight: true }
++        }
++    }
++}
+diff --git a/modules/ii/settings/DashboardRevoltSystemCard.qml b/modules/ii/settings/DashboardRevoltSystemCard.qml
+new file mode 100644
+index 0000000..8ec3abe
+--- /dev/null
++++ b/modules/ii/settings/DashboardRevoltSystemCard.qml
+@@ -0,0 +1,98 @@
++import QtQuick
++import QtQuick.Layouts
++import qs.services
++import qs.modules.common
++import qs.modules.common.widgets
++
++// Revolt patch: system tools of the revolt toolbox - update, snapshots, firewall ports, Hyprland plugins, kitty
++DashboardCard {
++    id: root
++
++    readonly property var st: RevoltSystem.status ?? ({})
++    readonly property string ports: [st.firewall?.tcp ? "TCP " + st.firewall.tcp : "", st.firewall?.udp ? "UDP " + st.firewall.udp : ""].filter(s => s).join(", ")
++
++    tint: Appearance.colors.colLayer1
++
++    ColumnLayout {
++        anchors.fill: parent
++        anchors.margins: 16
++        spacing: 8
++
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: 12
++
++            MaterialShapeWrappedMaterialSymbol {
++                shape: MaterialShape.Shape.Gem
++                text: "bolt"
++                iconSize: 24
++                fill: 1
++                padding: 10
++                color: Appearance.colors.colPrimary
++                colSymbol: Appearance.colors.colOnPrimary
++            }
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++                StyledText {
++                    text: Translation.tr("System")
++                    font.pixelSize: Appearance.font.pixelSize.larger
++                    font.weight: Font.DemiBold
++                    color: Appearance.colors.colOnLayer1
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: !(root.st.firewall?.installed ?? false) ? Translation.tr("Firewall: not installed")
++                        : root.ports !== "" ? Translation.tr("Firewall: open for %1").arg(root.ports)
++                        : Translation.tr("Firewall: all incoming connections blocked")
++                    elide: Text.ElideRight
++                    font.pixelSize: Appearance.font.pixelSize.smaller
++                    color: Appearance.colors.colSubtext
++                }
++            }
++        }
++
++        StyledText {
++            Layout.fillWidth: true
++            visible: root.st.plugins_pending ?? false
++            text: Translation.tr("Hyprland was updated: its plugins still need to be built")
++            wrapMode: Text.WordWrap
++            font.pixelSize: Appearance.font.pixelSize.smaller
++            color: Appearance.m3colors.m3error
++        }
++
++        Item { Layout.fillHeight: true }
++
++        Flow {
++            Layout.fillWidth: true
++            spacing: 8
++            DashboardRevoltButton {
++                primary: true
++                iconName: "system_update_alt"
++                label: Translation.tr("Update")
++                run: () => RevoltSystem.terminal("Revolt update", "revolt update")
++            }
++            DashboardRevoltButton {
++                iconName: "history"
++                label: Translation.tr("Snapshots")
++                run: () => RevoltSystem.terminal("Revolt rollback", "revolt rollback")
++            }
++            DashboardRevoltButton {
++                iconName: "extension"
++                label: Translation.tr("Plugins")
++                run: () => RevoltSystem.terminal("Revolt plugins", "revolt plugins fix")
++            }
++            DashboardRevoltButton {
++                iconName: "shield"
++                label: Translation.tr("Ports")
++                run: () => { RevoltSystem.portsExpanded = true; }
++            }
++            DashboardRevoltButton {
++                visible: !(root.st.kitty_socket ?? true)
++                iconName: "terminal"
++                label: Translation.tr("Eye finds kitty's text")
++                run: () => RevoltSystem.run(["wpapermgr", "kitty"])
++            }
++        }
++    }
++}
+diff --git a/modules/ii/settings/DashboardRevoltWallpaperCard.qml b/modules/ii/settings/DashboardRevoltWallpaperCard.qml
+new file mode 100644
+index 0000000..62f0855
+--- /dev/null
++++ b/modules/ii/settings/DashboardRevoltWallpaperCard.qml
+@@ -0,0 +1,98 @@
++import QtQuick
++import QtQuick.Layouts
++import qs
++import qs.services
++import qs.modules.common
++import qs.modules.common.widgets
++
++// Revolt patch: the wallpaper (revolt wpapermgr) - what is set, the live scene's state, quick actions
++DashboardCard {
++    id: root
++
++    readonly property var wall: RevoltSystem.wallpaper
++    readonly property bool live: wall.live ?? false
++
++    tint: Appearance.colors.colLayer1
++
++    ColumnLayout {
++        anchors.fill: parent
++        anchors.margins: 16
++        spacing: 10
++
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: 12
++
++            MaterialShapeWrappedMaterialSymbol {
++                shape: MaterialShape.Shape.Cookie9Sided
++                text: root.live ? "animated_images" : "wallpaper"
++                iconSize: 24
++                fill: 1
++                padding: 10
++                color: Appearance.colors.colPrimary
++                colSymbol: Appearance.colors.colOnPrimary
++            }
++
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++                StyledText {
++                    Layout.fillWidth: true
++                    text: root.wall.name || Translation.tr("No wallpaper")
++                    font.pixelSize: Appearance.font.pixelSize.larger
++                    font.weight: Font.DemiBold
++                    color: Appearance.colors.colOnLayer1
++                    elide: Text.ElideRight
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: !root.live ? Translation.tr("Image or video - Revolt palettes and the options below need a live scene (.lwall)")
++                        : !(root.wall.running ?? false) ? Translation.tr("Live scene - not running")
++                        : (root.wall.paused ?? false) ? Translation.tr("Live scene - paused")
++                        : Translation.tr("Live scene - running, at most %1 fps").arg(RevoltSystem.status?.fps ?? 30)
++                    wrapMode: Text.WordWrap
++                    font.pixelSize: Appearance.font.pixelSize.smaller
++                    color: Appearance.colors.colSubtext
++                }
++            }
++        }
++
++        Item { Layout.fillHeight: true }
++
++        Flow {
++            Layout.fillWidth: true
++            spacing: 8
++
++            DashboardRevoltButton {
++                primary: true
++                iconName: "photo_library"
++                label: Translation.tr("Pick a wallpaper")
++                run: () => { GlobalStates.settingsOpen = false; GlobalStates.wallpaperSelectorOpen = true; }
++            }
++            DashboardRevoltButton {
++                visible: root.live && (root.wall.running ?? false)
++                iconName: (root.wall.paused ?? false) ? "play_arrow" : "pause"
++                label: (root.wall.paused ?? false) ? Translation.tr("Resume") : Translation.tr("Pause")
++                run: () => RevoltSystem.run(["wpapermgr", (root.wall.paused ?? false) ? "resume" : "pause"])
++            }
++            DashboardRevoltButton {
++                visible: root.live && !(root.wall.running ?? false)
++                iconName: "play_circle"
++                label: Translation.tr("Start")
++                run: () => RevoltSystem.run(["wpapermgr", "start"])
++            }
++            DashboardRevoltButton {
++                visible: (RevoltSystem.status?.scenes ?? []).length > 0
++                iconName: "shuffle"
++                label: Translation.tr("Random scene")
++                run: () => RevoltSystem.run(["wpapermgr", "random", "scene"])
++            }
++            DashboardRevoltButton {
++                visible: !(root.wall.default ?? false) && (RevoltSystem.status?.wallhunt ?? false)
++                iconName: "visibility"
++                label: Translation.tr("Eye of YHWH")
++                run: () => RevoltSystem.run(["wpapermgr", "default"])
++            }
++        }
++    }
++}
 diff --git a/modules/ii/settings/DashboardSchemeCard.qml b/modules/ii/settings/DashboardSchemeCard.qml
 index f3c3462..1335df7 100644
 --- a/modules/ii/settings/DashboardSchemeCard.qml
@@ -322,6 +931,207 @@ index f3c3462..1335df7 100644
 -        }
      }
  }
+diff --git a/modules/ii/settings/DashboardSettingsCatalog.qml b/modules/ii/settings/DashboardSettingsCatalog.qml
+index 7a7e1aa..b156c80 100644
+--- a/modules/ii/settings/DashboardSettingsCatalog.qml
++++ b/modules/ii/settings/DashboardSettingsCatalog.qml
+@@ -110,6 +110,13 @@ QtObject {
+     })
+ 
+     readonly property var custom: ({
++        // Revolt patch: the ReVolt options tab (services/RevoltSystem.qml -> the revolt toolbox)
++        "revolt:Scene paused": { type: "switch", get: () => RevoltSystem.wallpaper.paused ?? false, set: v => RevoltSystem.run(["wpapermgr", v ? "pause" : "resume"]) },
++        "revolt:Frame rate": { type: "select", get: () => RevoltSystem.status?.fps ?? 30, set: v => RevoltSystem.run(["wpapermgr", "fps", v]), options: [{ displayName: "15", icon: "battery_saver", value: 15 }, { displayName: "30", icon: "speed", value: 30 }, { displayName: "60", icon: "bolt", value: 60 }, { displayName: "120", icon: "rocket_launch", value: 120 }] },
++        "revolt:Gaze": { type: "switch", get: () => RevoltSystem.gaze.enabled ?? true, set: v => RevoltSystem.run(["wpapermgr", "option", "enabled", v ? "true" : "false"]) },
++        "revolt:Gaze target": { type: "select", get: () => RevoltSystem.gaze.look_at ?? "last_line", set: v => RevoltSystem.run(["wpapermgr", "option", "look_at", v]), options: [{ displayName: Translation.tr("Last line"), icon: "vertical_align_bottom", value: "last_line" }, { displayName: Translation.tr("Text cursor"), icon: "text_select_end", value: "cursor" }, { displayName: Translation.tr("Window"), icon: "select_window", value: "window" }] },
++        "revolt:Gaze delay": { type: "select", get: () => Number(RevoltSystem.gaze.idle ?? 0), set: v => RevoltSystem.run(["wpapermgr", "option", "idle", v]), options: [{ displayName: Translation.tr("Always"), icon: "visibility", value: 0 }, { displayName: Translation.tr("Mouse still"), icon: "mouse", value: 0.001 }, { displayName: "0.5 s", icon: "timer", value: 0.5 }, { displayName: "2 s", icon: "hourglass_bottom", value: 2 }] },
++        "revolt:Gaze pupil": { type: "select", get: () => Number(RevoltSystem.gaze.pupil ?? 1), set: v => RevoltSystem.run(["wpapermgr", "option", "pupil", v]), options: [{ displayName: Translation.tr("Same"), icon: "radio_button_unchecked", value: 0 }, { displayName: Translation.tr("Wider"), icon: "adjust", value: 1 }, { displayName: Translation.tr("Very wide"), icon: "radio_button_checked", value: 2 }] },
+         "bar:Claude Code": { type: "switch", get: () => Config.options.bar.aiUsage.claudeEnabled, set: v => { Config.options.bar.aiUsage.claudeEnabled = v; } },
+         "bar:Codex": { type: "switch", get: () => Config.options.bar.aiUsage.codexEnabled, set: v => { Config.options.bar.aiUsage.codexEnabled = v; } },
+         "bar:Bar style": { type: "select", get: () => Config.options.bar.cornerStyle, set: v => { Config.options.bar.cornerStyle = v; }, options: [{ displayName: Translation.tr("Hug"), icon: "line_curve", value: 0 }, { displayName: Translation.tr("Split Hug"), icon: "splitscreen", value: 6 }, { displayName: Translation.tr("Float"), icon: "view_day", value: 1 }, { displayName: Translation.tr("Islands"), icon: "crop_3_2", value: 2 }, { displayName: Translation.tr("M3"), icon: "interests", value: 3 }, { displayName: Translation.tr("M3 Hug"), icon: "category", value: 4 }, { displayName: Translation.tr("Panel"), icon: "toolbar", value: 5 }] },
+@@ -224,6 +231,35 @@ QtObject {
+     })
+ 
+     readonly property var sections: [
++        // Revolt patch: the ReVolt options tab - first here, so also first in "All"
++        {
++            page: Translation.tr("ReVolt options"), title: Translation.tr("Colours"), icon: "palette", ordered: true, cards: [
++                { type: "schemes", key: "revolt:Palette", title: Translation.tr("Revolt palette"), kw: "revolt palette colour color scheme theme accent seed gruvbox nord catppuccin dracula wallpaper live lwall" },
++                { type: "palette", key: "interface:Palette type", title: Translation.tr("Material style"), icon: "auto_awesome", kw: "palette style scheme auto content expressive fidelity fruit salad monochrome neutral rainbow tonal spot material you" }
++            ]
++        },
++        {
++            page: Translation.tr("ReVolt options"), title: Translation.tr("Wallpaper"), icon: "wallpaper", ordered: true, cards: [
++                { type: "rvwall", key: "revolt:Wallpaper", title: Translation.tr("Wallpaper"), kw: "revolt wallpaper live scene wall hunt lwall eye yhwh pick random pause" },
++                { type: "toggle", key: "revolt:Scene paused", title: Translation.tr("Pause live wallpaper"), icon: "pause_circle", kw: "revolt live wallpaper scene pause freeze" },
++                { type: "select", key: "revolt:Frame rate", title: Translation.tr("Live wallpaper fps"), icon: "speed", kw: "revolt live wallpaper frame rate fps gpu battery" }
++            ]
++        },
++        {
++            page: Translation.tr("ReVolt options"), title: Translation.tr("The eye looks at the terminal"), icon: "visibility", cards: [
++                { type: "toggle", key: "revolt:Gaze", title: Translation.tr("Look at the terminal"), icon: "visibility", kw: "revolt eye gaze terminal kitty focus look" },
++                { type: "select", key: "revolt:Gaze target", title: Translation.tr("Where it looks"), icon: "my_location", kw: "revolt eye gaze terminal last line cursor window" },
++                { type: "select", key: "revolt:Gaze delay", title: Translation.tr("When"), icon: "timer", kw: "revolt eye gaze idle mouse delay" },
++                { type: "select", key: "revolt:Gaze pupil", title: Translation.tr("Pupil"), icon: "adjust", kw: "revolt eye gaze pupil wide" }
++            ]
++        },
++        {
++            page: Translation.tr("ReVolt options"), title: Translation.tr("System"), icon: "health_and_safety", ordered: true, cards: [
++                { type: "rvhealth", key: "revolt:Health", title: Translation.tr("Health check"), kw: "revolt health check doctor fix problems snapper firewall luks zram dma iommu" },
++                { type: "rvsystem", key: "revolt:System", title: Translation.tr("System"), kw: "revolt update upgrade snapshots rollback firewall ports plugins hyprpm kitty" },
++                { type: "rvports", key: "revolt:Ports", title: Translation.tr("Firewall ports"), kw: "revolt firewall ports open close tcp udp ssh kde connect localsend syncthing nftables incoming" }
++            ]
++        },
+         {
+             page: Translation.tr("Bar"), title: Translation.tr("AI Usage"), icon: "neurology", requires: "aiUsage", cards: [
+                 { type: "toggle", key: "bar:Claude Code", title: Translation.tr("Claude Code"), icon: "terminal", kw: "ai usage provider anthropic enable disable" },
+diff --git a/modules/ii/settings/DashboardSettingsPage.qml b/modules/ii/settings/DashboardSettingsPage.qml
+index 620230e..36413e0 100644
+--- a/modules/ii/settings/DashboardSettingsPage.qml
++++ b/modules/ii/settings/DashboardSettingsPage.qml
+@@ -32,6 +32,8 @@ Item {
+         const c = Appearance.colors;
+         const mix = (a, b) => ColorUtils.mix(a, b, 0.5);
+         return [
++            // Revolt patch: the ReVolt options tab, first and the default one (GlobalStates.dashboardGroup)
++            { name: Translation.tr("ReVolt options"), icon: "bolt", container: c.colPrimaryContainer, onContainer: c.colOnPrimaryContainer, accent: c.colPrimary, onAccent: c.colOnPrimary },
+             { name: Translation.tr("General"), icon: "browse", container: mix(c.colPrimaryContainer, c.colTertiaryContainer), onContainer: mix(c.colOnPrimaryContainer, c.colOnTertiaryContainer), accent: mix(c.colPrimary, c.colTertiary), onAccent: mix(c.colOnPrimary, c.colOnTertiary) },
+             { name: Translation.tr("Interface"), icon: "bottom_app_bar", container: c.colPrimaryContainer, onContainer: c.colOnPrimaryContainer, accent: c.colPrimary, onAccent: c.colOnPrimary },
+             { name: Translation.tr("Bar"), icon: "toast", rotation: 180, container: c.colSecondaryContainer, onContainer: c.colOnSecondaryContainer, accent: c.colSecondary, onAccent: c.colOnSecondary },
+@@ -52,11 +54,16 @@ Item {
+         return set;
+     }
+ 
+-    readonly property var railGroups: [Object.assign({ id: "", count: 0 }, {
+-        name: Translation.tr("All"), icon: "apps",
+-        container: Appearance.m3colors.m3surfaceContainerHighest, onContainer: Appearance.m3colors.m3onSurface,
+-        accent: Appearance.m3colors.m3onSurface, onAccent: Appearance.m3colors.m3surface
+-    })].concat(groupDefs.map(g => Object.assign({ id: g.name, count: allEntries.filter(e => e.kind === "card" && e.group === g.name && isVisibleEntry(e)).length }, g)))
++    // Revolt patch: ReVolt options before "All"
++    readonly property var railGroups: {
++        const groups = groupDefs.map(g => Object.assign({ id: g.name, count: allEntries.filter(e => e.kind === "card" && e.group === g.name && isVisibleEntry(e)).length }, g));
++        const all = Object.assign({ id: "", count: 0 }, {
++            name: Translation.tr("All"), icon: "apps",
++            container: Appearance.m3colors.m3surfaceContainerHighest, onContainer: Appearance.m3colors.m3onSurface,
++            accent: Appearance.m3colors.m3onSurface, onAccent: Appearance.m3colors.m3surface
++        });
++        return [groups[0], all].concat(groups.slice(1));
++    }
+ 
+     readonly property var railDimmed: {
+         const dim = {};
+@@ -81,6 +88,8 @@ Item {
+     function baseSpan(type) {
+         if (type === "style") return [2, 2];
+         if (type === "schemes" || type === "barpos") return [2, 2];
++        if (type === "rvwall" || type === "rvhealth" || type === "rvsystem") return [2, 2];
++        if (type === "rvports") return [4, RevoltSystem.portsRows];
+         if (type === "weathermap") return [4, 2];
+         if (type === "webapps") return [4, 3];
+         if (type === "batterystyle") return [4, 2];
+@@ -102,9 +111,7 @@ Item {
+         { id: "hero:glass", type: "toggle", key: "interface:Glassy UI", title: Translation.tr("Glassy UI"), icon: "water_drop", section: Translation.tr("Interface"), kw: "glassy ui liquid glass frosted blur translucent ui panels bar sidebars dock widgets" },
+         { id: "hero:collage", type: "toggle", key: "desktop:Collage enable", title: Translation.tr("Multiple wallpapers"), icon: "grid_view", section: Translation.tr("Desktop"), kw: "multiple wallpapers collage tiles" },
+         { id: "hero:centered", type: "toggle", key: "desktop:Wallpaper/Centered wallpaper/Enable", title: Translation.tr("Centered wallpaper"), icon: "filter_center_focus", section: Translation.tr("Desktop"), kw: "centered wallpaper" },
+-        { id: "hero:schemes", type: "schemes", title: Translation.tr("Color scheme"), section: Translation.tr("Interface"), kw: "color scheme theme palette accent catppuccin gruvbox nord dracula tokyo everforest one dark" },
+         { id: "hero:uibg", type: "select", w: 2, key: "interface:UI background", title: Translation.tr("UI background"), icon: "format_color_fill", section: Translation.tr("Interface"), kw: "ui background oled black amoled themed dark surface layer panels sidebars" },
+-        { id: "hero:palette", type: "palette", when: "material", key: "interface:Palette type", title: Translation.tr("Palette style"), icon: "auto_awesome", section: Translation.tr("Interface"), kw: "palette style scheme auto content expressive fidelity fruit salad monochrome neutral rainbow tonal spot material you dynamic" },
+         { id: "hero:barpos", type: "barpos", title: Translation.tr("Bar position"), section: Translation.tr("Bar"), kw: "bar position top bottom left right vertical panel" },
+         { id: "hero:tooltips", type: "toggle", w: 2, searchable: true, key: "bar:Tooltips/Enable", title: Translation.tr("Tooltips"), icon: "tooltip", section: Translation.tr("Bar"), kw: "bar tooltips enable hover" },
+         { id: "hero:tooltipsClick", type: "toggle", w: 2, searchable: true, key: "bar:Click to show", title: Translation.tr("Click to show"), icon: "ads_click", section: Translation.tr("Bar"), kw: "bar tooltips click to show" },
+@@ -113,8 +120,18 @@ Item {
+ 
+     readonly property var allEntries: {
+         const list = [];
++        // Revolt patch: the ReVolt options sections first, before the heroes ("All" starts with them)
++        const revoltPage = Translation.tr("ReVolt options");
++        const pushSection = (section, si) => {
++            list.push({ id: "section:" + si, kind: "header", requires: section.requires ?? "", when: section.when ?? "", title: section.title, icon: section.icon, page: section.page ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, count: section.cards.length });
++            section.cards.forEach(card => list.push(Object.assign({
++                id: card.key, kind: "card", ordered: section.ordered ?? false, requires: section.requires ?? "", when: card.when ?? section.when ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, kw: card.kw ?? ""
++            }, card)));
++        };
++        catalog.sections.forEach((section, si) => { if (section.page === revoltPage) pushSection(section, si); });
+         heroEntries.forEach(e => list.push(Object.assign({ kind: "card", hero: true, group: e.section }, e)));
+         catalog.sections.forEach((section, si) => {
++            if (section.page === revoltPage) return;
+             list.push({ id: "section:" + si, kind: "header", requires: section.requires ?? "", when: section.when ?? "", title: section.title, icon: section.icon, page: section.page ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, count: section.cards.length });
+             section.cards.forEach(card => list.push(Object.assign({
+                 id: card.key, kind: "card", ordered: section.ordered ?? false, requires: section.requires ?? "", when: card.when ?? section.when ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, kw: card.kw ?? ""
+@@ -393,7 +410,8 @@ Item {
+     }
+ 
+     readonly property var tokens: normalized(query).split(/\s+/).filter(t => t.length > 0)
+-    readonly property var layoutResult: computeLayout(tokens)
++    // (Revolt patch: the ports card grows when its list is opened)
++    readonly property var layoutResult: { RevoltSystem.portsRows; return computeLayout(tokens); }
+     readonly property var layoutMap: layoutResult.map
+ 
+     onTokensChanged: flick.contentY = 0
+@@ -625,6 +643,10 @@ Item {
+                             : modelData.type === "webapps" ? webappsComponent
+                             : modelData.type === "batterystyle" ? batteryStyleComponent
+                             : modelData.type === "widgets" ? widgetsComponent
++                            : modelData.type === "rvwall" ? rvWallComponent
++                            : modelData.type === "rvhealth" ? rvHealthComponent
++                            : modelData.type === "rvsystem" ? rvSystemComponent
++                            : modelData.type === "rvports" ? rvPortsComponent
+                             : selectComponent
+ 
+                         Component {
+@@ -1012,6 +1034,52 @@ Item {
+                             }
+                         }
+ 
++                        // Revolt patch: the ReVolt options cards
++                        Component {
++                            id: rvWallComponent
++                            DashboardRevoltWallpaperCard {
++                                anchors.fill: parent
++                                pager: root.pager
++                                staggerMs: root.staggerMs
++                                animIndex: slot.index % 6
++                                travelX: slot.modelData.travelX
++                                travelY: slot.modelData.travelY
++                            }
++                        }
++                        Component {
++                            id: rvHealthComponent
++                            DashboardRevoltHealthCard {
++                                anchors.fill: parent
++                                pager: root.pager
++                                staggerMs: root.staggerMs
++                                animIndex: slot.index % 6
++                                travelX: slot.modelData.travelX
++                                travelY: slot.modelData.travelY
++                            }
++                        }
++                        Component {
++                            id: rvPortsComponent
++                            DashboardRevoltPortsCard {
++                                anchors.fill: parent
++                                pager: root.pager
++                                staggerMs: root.staggerMs
++                                animIndex: slot.index % 6
++                                travelX: slot.modelData.travelX
++                                travelY: slot.modelData.travelY
++                            }
++                        }
++                        Component {
++                            id: rvSystemComponent
++                            DashboardRevoltSystemCard {
++                                anchors.fill: parent
++                                pager: root.pager
++                                staggerMs: root.staggerMs
++                                animIndex: slot.index % 6
++                                travelX: slot.modelData.travelX
++                                travelY: slot.modelData.travelY
++                            }
++                        }
++
+                         Component {
+                             id: selectComponent
+                             DashboardSelectCard {
 diff --git a/modules/ii/settings/pages/InterfaceConfig.qml b/modules/ii/settings/pages/InterfaceConfig.qml
 index 3b3c6f3..a2516f1 100644
 --- a/modules/ii/settings/pages/InterfaceConfig.qml
@@ -588,7 +1398,7 @@ index dbf07f2..c77615e 100644
                  // and stays small enough for the pixmap cache to keep it between openings
                  sourceSize: Qt.size(480, 480)
 diff --git a/scripts/colors/switchwall.sh b/scripts/colors/switchwall.sh
-index 8e7bd24..e4a2936 100755
+index 8e7bd24..f5a4570 100755
 --- a/scripts/colors/switchwall.sh
 +++ b/scripts/colors/switchwall.sh
 @@ -149,6 +149,8 @@ apply_named_qt() {
@@ -600,7 +1410,7 @@ index 8e7bd24..e4a2936 100755
      if [ -f "$SHELL_CONFIG_FILE" ] && [ "$(jq -r '.background.collage.enable // false' "$SHELL_CONFIG_FILE")" == "true" ]; then
          return
      fi
-@@ -208,6 +210,51 @@ VIDEO_OPTS="no-audio loop hwdec=auto scale=bilinear interpolation=no video-sync=
+@@ -208,6 +210,57 @@ VIDEO_OPTS="no-audio loop hwdec=auto scale=bilinear interpolation=no video-sync=
  MPV_SOCKET_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
  MPV_SOCKET_PREFIX="$MPV_SOCKET_DIR/mpvpaper-"
  
@@ -610,7 +1420,12 @@ index 8e7bd24..e4a2936 100755
 +WALL_HUNT_BIN="${WALL_HUNT_BIN:-$(command -v wall-hunt 2>/dev/null || echo "$HOME/.local/bin/wall-hunt")}"
 +WALL_HUNT_SOCKET="${MPV_SOCKET_PREFIX}wall-hunt.sock"
 +# Frame rate cap. 30 keeps a weak integrated GPU from running flat out.
++# Revolt: the cap set with `revolt wpapermgr fps N` / the ReVolt options tab
++[[ -n "${WALL_HUNT_FPS:-}" ]] || WALL_HUNT_FPS="$(sed -n 's/^fps=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/revolt-os/wallpaper.conf" 2>/dev/null)"
 +WALL_HUNT_FPS="${WALL_HUNT_FPS:-30}"
++# an older wall-hunt has no --fps (it would refuse to start): only pass it when the binary knows it
++WALL_HUNT_FPS_ARG=""
++"$WALL_HUNT_BIN" --help 2>&1 | grep -q -- '--fps' && WALL_HUNT_FPS_ARG="--fps $WALL_HUNT_FPS"
 +# Revolt: session jobs (e.g. Hyprland plugins to build after an update) - started by every restore script at login
 +REVOLT_LOGIN_HOOK='[ -x /usr/local/bin/revolt ] && setsid -f /usr/local/bin/revolt login >/dev/null 2>&1'
 +
@@ -629,7 +1444,8 @@ index 8e7bd24..e4a2936 100755
 +}
 +
 +start_wall_hunt() {
-+    setsid -f "$WALL_HUNT_BIN" daemon "$1" --fps "$WALL_HUNT_FPS" --ipc "$WALL_HUNT_SOCKET" --accent-from-ii --replace \
++    # shellcheck disable=SC2086
++    setsid -f "$WALL_HUNT_BIN" daemon "$1" $WALL_HUNT_FPS_ARG --ipc "$WALL_HUNT_SOCKET" --accent-from-ii --replace \
 +        > "${XDG_RUNTIME_DIR:-/tmp}/wall-hunt.log" 2>&1
 +}
 +
@@ -642,7 +1458,7 @@ index 8e7bd24..e4a2936 100755
 +
 +$REVOLT_LOGIN_HOOK
 +pkill -f -9 mpvpaper
-+setsid -f "$WALL_HUNT_BIN" daemon "$scene_path" --fps "$WALL_HUNT_FPS" --ipc "$WALL_HUNT_SOCKET" --accent-from-ii --replace \\
++setsid -f "$WALL_HUNT_BIN" daemon "$scene_path" $WALL_HUNT_FPS_ARG --ipc "$WALL_HUNT_SOCKET" --accent-from-ii --replace \\
 +    > "\${XDG_RUNTIME_DIR:-/tmp}/wall-hunt.log" 2>&1
 +EOF
 +    mv "$RESTORE_SCRIPT.tmp" "$RESTORE_SCRIPT"
@@ -652,7 +1468,7 @@ index 8e7bd24..e4a2936 100755
  is_video() {
      local extension="${1##*.}"
      [[ "$extension" == "mp4" || "$extension" == "webm" || "$extension" == "mkv" || "$extension" == "avi" || "$extension" == "mov" ]] && return 0 || return 1
-@@ -215,6 +262,7 @@ is_video() {
+@@ -215,6 +268,7 @@ is_video() {
  
  kill_existing_mpvpaper() {
      pkill -f -9 mpvpaper || true
@@ -660,7 +1476,7 @@ index 8e7bd24..e4a2936 100755
  }
  
  create_restore_script() {
-@@ -224,6 +272,7 @@ create_restore_script() {
+@@ -224,6 +278,7 @@ create_restore_script() {
  # Generated by switchwall.sh - Don't modify it by yourself.
  # Time: $(date)
  
@@ -668,7 +1484,7 @@ index 8e7bd24..e4a2936 100755
  pkill -f -9 mpvpaper
  rm -f "$MPV_SOCKET_PREFIX"*.sock
  
-@@ -240,6 +289,7 @@ remove_restore() {
+@@ -240,6 +295,7 @@ remove_restore() {
      cat > "$RESTORE_SCRIPT.tmp" << EOF
  #!/bin/bash
  # The content of this script will be generated by switchwall.sh - Don't modify it by yourself.
@@ -676,7 +1492,7 @@ index 8e7bd24..e4a2936 100755
  EOF
      mv "$RESTORE_SCRIPT.tmp" "$RESTORE_SCRIPT"
  }
-@@ -301,7 +351,36 @@ switch() {
+@@ -301,7 +357,36 @@ switch() {
              kill_existing_mpvpaper
          fi
  
@@ -714,7 +1530,7 @@ index 8e7bd24..e4a2936 100755
              mkdir -p "$THUMBNAIL_DIR"
  
              missing_deps=()
-@@ -603,6 +682,8 @@ main() {
+@@ -603,6 +688,8 @@ main() {
      fi
  
      named_scheme="$(get_named_scheme_from_config)"
@@ -867,6 +1683,142 @@ index 0000000..fb88187
 +                }
 +            }
 +        }
++    }
++}
+diff --git a/services/RevoltSystem.qml b/services/RevoltSystem.qml
+new file mode 100644
+index 0000000..b73b215
+--- /dev/null
++++ b/services/RevoltSystem.qml
+@@ -0,0 +1,130 @@
++pragma Singleton
++
++// Revolt patch: the data and the actions behind the "ReVolt options" tab of the settings dashboard.
++// Everything goes through the `revolt` toolbox: `revolt ui-status` (JSON: wallpaper, live scene, its options, firewall,
++// last health check), `revolt ui-health` (revolt doctor --json, kept in ~/.cache/revolt-os/health.json) and the
++// `revolt wpapermgr` / `revolt palette` commands. Things that need a password open a terminal.
++
++import QtQuick
++import Quickshell
++import Quickshell.Io
++import qs
++import qs.modules.common
++
++Singleton {
++    id: root
++
++    readonly property string revolt: "/usr/local/bin/revolt"
++    property var status: null           // revolt ui-status
++    property bool checking: false       // a health check is running
++    readonly property var health: status?.health ?? null
++    readonly property var wallpaper: status?.wallpaper ?? ({})
++    readonly property var gaze: status?.gaze ?? ({})
++
++    // firewall ports (revolt fw): the list is collapsed by default; open/close go through pkexec, so the shell's
++    // own polkit agent asks for the password - nothing runs as root without it
++    property bool portsExpanded: false
++    readonly property var ports: status?.firewall?.ports ?? []
++    readonly property bool firewallInstalled: status?.firewall?.installed ?? false
++    property bool fwBusy: false
++    property string fwMessage: ""
++    // grid rows the ports card takes (DashboardSettingsPage): 1 collapsed, more with the list open
++    readonly property int portsRows: portsExpanded ? Math.max(2, Math.ceil((250 + ports.length * 44) / 152)) : 1
++    readonly property var services: [
++        { name: "SSH", spec: "ssh", icon: "terminal" },
++        { name: "KDE Connect", spec: "kdeconnect", icon: "phonelink" },
++        { name: "LocalSend", spec: "localsend", icon: "send_to_mobile" },
++        { name: "Syncthing", spec: "syncthing", icon: "sync" },
++        { name: "HTTP", spec: "http", icon: "language" },
++        { name: "HTTPS", spec: "https", icon: "lock" },
++        { name: "Minecraft", spec: "minecraft", icon: "sports_esports" }
++    ]
++    function serviceOf(port, proto) {
++        const known = { "22": "SSH", "80": "HTTP", "443": "HTTPS", "1714-1764": "KDE Connect", "53317": "LocalSend",
++                        "22000": "Syncthing", "21027": "Syncthing", "445": "Samba", "139": "Samba", "137-138": "Samba", "25565": "Minecraft" };
++        return known[String(port)] ?? "";
++    }
++    // action: "open" | "close"; spec: 22/tcp, 3000-3010/udp, 53317/both, ssh ...
++    function fw(action, spec) {
++        if (fwProc.running || !spec) return;
++        root.fwBusy = true;
++        root.fwMessage = "";
++        fwProc.command = ["pkexec", root.revolt, "fw", action, String(spec)];
++        fwProc.running = true;
++    }
++
++    function refresh() {
++        if (!statusProc.running) statusProc.running = true;
++    }
++
++    // revolt <args...>, then read the state again
++    function run(args) {
++        Quickshell.execDetached([root.revolt].concat(args.map(a => String(a))));
++        refreshSoon.restart();
++    }
++
++    // a command in a terminal (for what asks for the password or prints a lot); stays open until Enter
++    function terminal(title, command) {
++        Quickshell.execDetached(["kitty", "--title", title, "bash", "-c",
++            command + "; echo; read -rp 'Done - press Enter to close. ' _"]);
++        refreshLater.restart();
++    }
++
++    function runHealth() {
++        if (healthProc.running) return;
++        root.checking = true;
++        healthProc.running = true;
++    }
++
++    Timer { id: refreshSoon; interval: 900; onTriggered: root.refresh() }
++    Timer { id: refreshLater; interval: 8000; onTriggered: root.refresh() }
++
++    // keeps the tab current while it is open (cheap: no root, no network)
++    Timer {
++        interval: 5000
++        repeat: true
++        running: GlobalStates.settingsOpen
++        triggeredOnStart: true
++        onTriggered: root.refresh()
++    }
++
++    Process {
++        id: statusProc
++        command: [root.revolt, "ui-status"]
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    root.status = JSON.parse(text);
++                } catch (e) {
++                    console.warn("[RevoltSystem] revolt ui-status:", e);
++                }
++            }
++        }
++    }
++
++    Process {
++        id: fwProc
++        stdout: StdioCollector { id: fwOut }
++        stderr: StdioCollector { id: fwErr }
++        onExited: (code, status) => {
++            root.fwBusy = false;
++            const text = (fwErr.text + "\n" + fwOut.text).replace(/\x1b\[[0-9;]*m/g, "").split("\n").map(l => l.trim()).filter(l => l !== "");
++            if (code === 126 || code === 127) root.fwMessage = Translation.tr("Cancelled - nothing changed");
++            else if (code !== 0) root.fwMessage = text.filter(l => /ERROR|WARNING|not|unknown|range/i.test(l)).slice(-1)[0] ?? Translation.tr("revolt fw failed (%1)").arg(code);
++            else root.fwMessage = text.slice(-1)[0] ?? "";
++            root.refresh();
++        }
++    }
++
++    Process {
++        id: healthProc
++        command: [root.revolt, "ui-health"]
++        stdout: StdioCollector {
++            onStreamFinished: {
++                root.checking = false;
++                root.refresh();
++            }
++        }
++        onExited: root.checking = false
 +    }
 +}
 diff --git a/services/Wallpapers.qml b/services/Wallpapers.qml

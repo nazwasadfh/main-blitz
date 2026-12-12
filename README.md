@@ -171,6 +171,29 @@ Changing the wallpaper always goes through the shell's own `switchwall.sh`, so c
 stay in sync. Tested here: package build steps, `integrate` (patch, scenes, default, idempotent, `--undo`), `list`,
 `add`, rendering without a GPU. Not tested: the live session itself (Hyprland, the picker, IPC pause).
 
+## ReVolt options tab (shell settings)
+
+The settings dashboard of the shell (Revolt patch of end4-pC) opens on its own tab, **ReVolt options** (first in the
+rail, before "All"; in "All" its sections come first):
+
+- **Colours**: the Revolt palette card and the Material style.
+- **Wallpaper**: the current wallpaper and the live scene's state; pick a wallpaper, pause / resume, a random scene,
+  back to Eye of YHWH; pause switch; frame-rate cap (15 / 30 / 60 / 120, `revolt wpapermgr fps N`).
+- **The eye looks at the terminal** (wall-hunt's `~/.config/wall-hunt/config.toml`, applied live): on/off, where it
+  looks (last line / text cursor / window), when (always / when the mouse stops / after 0.5 s / 2 s), pupil.
+  The last line needs kitty's remote control socket: `revolt wpapermgr kitty` adds `listen_on` to kitty.conf (the
+  System card has a button while it is missing).
+- **System**: health check (`revolt doctor --json`; last result with its problems, "Check now", "Fix" and the full
+  report in a terminal) and the toolbox: update, snapshots / rollback, Hyprland plugins.
+- **Firewall ports** (collapsed by default; the arrow opens it, the card grows): the open ports with a Close button
+  each, a field for a port or range + TCP / UDP / Both + Open, and one-click chips for SSH, KDE Connect, LocalSend,
+  Syncthing, HTTP, HTTPS, Minecraft. Every change runs `pkexec revolt fw open|close ...`: the shell's own polkit
+  agent asks for the password (no passwordless rule); revolt validates the port and checks the ruleset with `nft -c`.
+
+The tab reads `revolt ui-status` (JSON, no root) every 5 s while the settings are open (`services/RevoltSystem.qml`).
+Commands: `revolt wpapermgr option [KEY [VALUE]]`, `revolt wpapermgr fps N`, `revolt wpapermgr kitty`,
+`revolt ui-health`.
+
 ## Revolt palettes: `revolt palette` (GUI option only)
 
 The colour palettes of the desktop are **Revolt palettes**, not illogical-impulse's own colour schemes. A palette is a

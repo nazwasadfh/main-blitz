@@ -45,5 +45,7 @@ package() {
     install -Dm644 -t "$pkgdir/usr/share/wall-hunt/thumbnails" out/thumbnails/*
     install -Dm644 "$srcdir/revolt-end4pc.patch" "$pkgdir/usr/share/wall-hunt/revolt-end4pc.patch"
     install -Dm644 integrations/illogical-impulse/quickshell-ii.patch "$pkgdir/usr/share/wall-hunt/quickshell-ii.patch"
+    # the default settings (terminal gaze); `revolt wpapermgr integrate` copies it to ~/.config/wall-hunt/config.toml
+    [[ -f config.example.toml ]] && install -Dm644 config.example.toml "$pkgdir/usr/share/wall-hunt/config.example.toml"
     install -Dm644 -t "$pkgdir/usr/share/doc/wall-hunt" README.md docs/FORMAT.md
 }

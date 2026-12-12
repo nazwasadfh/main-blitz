@@ -108,6 +108,8 @@ BA_GUI_PKGS=(
     # lua54: hyprflow links Lua 5.4 (pkg-config lua5.4 -> liblua5.4.so.5.4); Arch's `lua` is a newer Lua, 5.4 is lua54.
     # Without it Hyprland refuses hyprflow at login ("liblua5.4.so.5.4: cannot open shared object file").
     cmake cpio meson glaze hyprland-protocols hyprwayland-scanner xorgproto gcc make pkgconf git python lua lua54 sudo
+    # polkit: pkexec - the shell's own polkit agent asks for the password (e.g. firewall ports in ReVolt options)
+    polkit
     wl-clipboard playerctl brightnessctl swaybg
     # dark theme: GTK (Adwaita-dark), Qt6 + KDE apps (plasma-integration reads kdeglobals = BreezeDark), dconf default
     gnome-themes-extra adwaita-icon-theme plasma-integration breeze breeze-icons
