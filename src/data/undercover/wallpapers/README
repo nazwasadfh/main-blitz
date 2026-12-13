@@ -1,0 +1,3 @@
+Put the wallpapers undercover's repository leaves out here (they are not free to redistribute):
+win10.jpg, win11.jpg (or .png; macos.jpg optional). build-iso packs them into the undercover package of the ISO.
+Without them undercover uses its own drawings.

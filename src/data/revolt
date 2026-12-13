@@ -1801,7 +1801,8 @@ wp_add() {
 
 # ---- wall-hunt options: ~/.config/wall-hunt/config.toml ([terminal]: the eye looks at a focused terminal) and the
 #      frame rate (~/.config/revolt-os/wallpaper.conf, read by switchwall.sh and `revolt wpapermgr restore`)
-WP_GAZE_KEYS="enabled classes idle look_at pupil poll look_away_on_password kitty_socket"
+WP_GAZE_KEYS="enabled classes idle look_at pupil poll look_away_on_password crackers kitty_socket"
+WP_CRACKERS='["hashcat", "aircrack-ng", "airmon-ng", "airodump-ng", "aireplay-ng"]'   # wall-hunt's default
 wp_cfg() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/wall-hunt/config.toml"; }
 wp_cfg_ensure() {
     local f; f=$(wp_cfg)
@@ -1815,7 +1816,7 @@ wp_opt_get() { # key -> value as written in the file (defaults when unset)
     v=$(awk -v k="$1" '/^\[/ { s = ($0 ~ /^\[terminal\]/) } s && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
             sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); print; exit }' "$f" 2>/dev/null)
     if [[ -z $v ]]; then
-        case $1 in enabled|look_away_on_password) v=true ;; classes) v='["kitty"]' ;; idle) v=0.0 ;; look_at) v='"last_line"' ;;
+        case $1 in enabled|look_away_on_password) v=true ;; classes) v='["kitty"]' ;; idle) v=0.0 ;; look_at) v='"cursor"' ;; crackers) v=$WP_CRACKERS ;;
                    pupil) v=1.0 ;; poll) v=0.25 ;; kitty_socket) v='"kitty-{pid}"' ;; esac
     fi
     echo "$v"
@@ -1826,8 +1827,13 @@ wp_opt_set() { # key value
     case $k in
         enabled|look_away_on_password) case ${v,,} in true|on|yes|1) v=true ;; false|off|no|0) v=false ;; *) die "$k: true or false" ;; esac ;;
         idle|pupil|poll) [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "$k: a number"; [[ $v == *.* ]] || v=$v.0 ;;
-        look_at) [[ $v =~ ^(last_line|cursor|window)$ ]] || die "look_at: last_line, cursor or window"; v="\"$v\"" ;;
+        look_at) [[ $v =~ ^(last_line|cursor|window)$ ]] || die "look_at: cursor, last_line or window"; v="\"$v\"" ;;
         classes) v="[$(tr ', ' '\n\n' <<<"$v" | grep . | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g')]" ;;
+        crackers) case ${v,,} in
+                      on|true|default|yes) v=$WP_CRACKERS ;;
+                      off|false|none|no|"") v='[]' ;;
+                      *) v="[$(tr ', ' '\n\n' <<<"$v" | grep . | cut -c1-15 | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g')]" ;;
+                  esac ;;
         kitty_socket) v="\"$v\"" ;;
     esac
     wp_cfg_ensure; f=$(wp_cfg); t=$(mktemp)
@@ -1878,15 +1884,16 @@ cmd_ui_status() {
         "$(json_s "$cur")" "$(json_s "${name%.lwall}")" "$kind" "$([[ $kind == scene ]] && echo true || echo false)" \
         "$running" "$paused" "$([[ $name == "$WP_DEFAULT.lwall" ]] && echo true || echo false)"
     printf '"scenes":%s,"wallhunt":%s,"fps":%s,' "${scenes:-[]}" "$(have wall-hunt && echo true || echo false)" "$(wp_fps_get)"
-    printf '"gaze":{"enabled":%s,"look_at":%s,"idle":%s,"pupil":%s,"classes":%s,"look_away_on_password":%s},"kitty_socket":%s,' \
+    printf '"gaze":{"enabled":%s,"look_at":%s,"idle":%s,"pupil":%s,"classes":%s,"look_away_on_password":%s,"crackers":%s},"kitty_socket":%s,' \
         "$(wp_opt_get enabled)" "$(wp_opt_get look_at)" "$(wp_opt_get idle)" "$(wp_opt_get pupil)" "$(wp_opt_get classes)" \
-        "$(wp_opt_get look_away_on_password)" \
+        "$(wp_opt_get look_away_on_password)" "$(wp_opt_get crackers | jq -c . 2>/dev/null || echo '[]')" \
         "$(wp_kitty_ok && echo true || echo false)"
     local ports="" p
     for p in ${tcp//,/ }; do ports+="{\"port\":\"$p\",\"proto\":\"tcp\"},"; done
     for p in ${udp//,/ }; do ports+="{\"port\":\"$p\",\"proto\":\"udp\"},"; done
     printf '"firewall":{"installed":%s,"tcp":%s,"udp":%s,"ports":[%s]},' "$([[ -r /etc/nftables.conf ]] && echo true || echo false)" \
         "$(json_s "${tcp//,/}")" "$(json_s "${udp//,/}")" "${ports%,}"
+    printf '"undercover":{"installed":%s},' "$(have undercover && echo true || echo false)"
     printf '"plugins_pending":%s,' "$([[ -f $HOME/.local/state/revolt/hyprpm.pending ]] && echo true || echo false)"
     # tiles: last full update (pacman's log), last snapshot (snapper; wheel may list), kernel, packages, uptime
     local upd snap up
@@ -1925,10 +1932,11 @@ Usage: revolt wpapermgr [command]          (also: revolt wallpaper, revolt wp)
   add FILE...            add scenes (.lwall, .toml is packed) or images/videos to the picker
   integrate [--undo]     (re)connect wall-hunt with the shell: scenes + quickshell patch - run after updating end4-pC
   fps N                  frame rate cap of the live wallpaper (default 30; lower = less GPU)
-  option [KEY [VALUE]]   the eye looks at a focused terminal: enabled, look_at (last_line|cursor|window), idle,
+  option [KEY [VALUE]]   the eye looks at a focused terminal: enabled, look_at (cursor|last_line|window), idle,
                          pupil, classes, poll, look_away_on_password (turns away while a password is typed),
-                         kitty_socket (~/.config/wall-hunt/config.toml, applied live)
-  kitty                  let the eye find the last line of text in kitty (adds kitty's remote control socket)
+                         crackers (pupils wide open while hashcat / aircrack-ng ... run: on, off or a list
+                         like "hashcat john"), kitty_socket (~/.config/wall-hunt/config.toml, applied live)
+  kitty                  let the eye find the text cursor in kitty (adds kitty's remote control socket)
 
 In the shell: SUPER+W opens the picker (live scenes are listed first), SUPER+ALT+W picks a random wallpaper.
 USAGE
@@ -2360,6 +2368,34 @@ cmd_palette() {
                         if [[ -t 0 ]]; then "${EDITOR:-nano}" "$PAL_USER"; else xdg-open "$PAL_USER" >/dev/null 2>&1 & fi ;;
         help|-h|--help) pal_usage ;;
         *)              pal_set "$sub" "$@" ;;
+    esac
+}
+
+# ======================================================================== undercover (revolt undercover)
+# github.com/nazwasadfh/undercover, packaged in the ISO (with the Windows wallpapers its repository leaves out):
+# the session looks like Windows 10 / 11, macOS or an operations console; `off` puts everything back.
+uc_usage() {
+    cat <<'USAGE'
+Usage: revolt undercover PROFILE [on|off]   PROFILE: win10, win11, macos, hacker (= --hackermode)
+       revolt undercover off                back to your desktop (whichever profile is on)
+       revolt undercover status             "on (win11)" or "off"
+       revolt undercover ...                anything else goes to undercover itself (undercover --help)
+
+While it is on the shell (illogical-impulse) is stopped; `off` starts it again exactly as it was. Nothing in your
+config files changes. Settings: ~/.config/undercover/undercover.conf (/usr/share/doc/undercover/undercover.conf.example).
+USAGE
+}
+cmd_undercover() {
+    ((EUID)) || die "run it as your user, not as root (it changes your desktop session)"
+    local a=${1:-}
+    [[ $a == help || $a == -h || $a == --help ]] && { uc_usage; return 0; }
+    have undercover || die "undercover is not installed (it comes with the graphical installation; package: undercover)"
+    case $a in
+        ""|status|st)          exec undercover status ;;
+        help|-h|--help)        uc_usage; return 0 ;;
+        win10|win11|macos)     shift; exec undercover "--$a" "$@" ;;
+        hacker|hackermode|hack) shift; exec undercover --hackermode "$@" ;;
+        *)                     exec undercover "$@" ;;
     esac
 }
 
@@ -2867,6 +2903,7 @@ Commands:
   fw [open|close] PORT      firewall: open / close ports for incoming connections (revolt fw help)
   wpapermgr, wallpaper, wp  wallpapers: live wall-hunt scenes, images, palette (revolt wpapermgr help)
   palette                   colour palettes of the desktop (live wallpapers): list, set, pick (revolt palette help)
+  undercover                look like Windows 10/11, macOS or a hacker console and back (revolt undercover help)
   plugins                   Hyprland plugins: loaded or not and why; 'fix' rebuilds them (revolt plugins help)
   clean                     package cache, orphans, old @.broken-* subvolumes
   mirrors                   refresh / rank mirror lists
@@ -2896,6 +2933,7 @@ main() {
         wpapermgr|wallpaper|wall|wp) cmd_wpapermgr "$@" ;;
         plugins|plugin|hyprpm)      cmd_plugins "$@" ;;
         palette|pal|colors|colours) cmd_palette "$@" ;;
+        undercover|uc)              cmd_undercover "$@" ;;
         login)                      cmd_login "$@" ;;
         ui-status)                  cmd_ui_status "$@" ;;
         ui-health)                  cmd_ui_health "$@" ;;

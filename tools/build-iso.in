@@ -32,6 +32,8 @@ readonly LAZYVIM_DIR="/tmp/revolt-lazyvim"
 # wall-hunt: the live wallpapers (packaged as `wall-hunt`; the default wallpaper is its eye-of-yhwh scene)
 readonly WH_URL="https://github.com/nazwasadfh/wall-hunt"
 readonly WH_DIR="/tmp/revolt-wall-hunt"
+readonly UC_URL="https://github.com/nazwasadfh/undercover"
+readonly UC_DIR="/tmp/revolt-undercover"
 readonly CHAOTIC_KEY="3056513887B78AEB"
 # blackarch keyring signers: KEYRING_SIGNERS of https://blackarch.org/strap.sh ("keep in sync with blackarch-trusted")
 readonly BLACKARCH_SIGNERS=(8F9A9793CB8591147C2EC70566E0CDBD1E01F333 A0917C4147A37007CB54C1CFD295AA940EFDDF62
@@ -51,7 +53,8 @@ PIN_SDDM="98996b49e0d5657f94cc0cfb71480da76c83b008"
 PIN_II="21733c3ca7f4edc20faafedea844dc96002c6f7f"
 PIN_E4="a28f6f7035e785fc61eee6cc004f8508779a9776"
 PIN_LAZYVIM="803bc181d7c0d6d5eeba9274d9be49b287294d99"
-PIN_WALLHUNT="90b05f27243bb8c3a504873b06b9d5d53872f76b"   # src/data/wall-hunt/revolt-end4pc.patch is made for it
+PIN_WALLHUNT="a3373765620db6ab65a8d3c0684296e048c03885"   # src/data/wall-hunt/revolt-end4pc.patch is made for it
+PIN_UNDERCOVER="c549ae228f72d554e4fb422fbe0d4c988713e228"   # revolt undercover (+ src/data/undercover/wallpapers: not in its repository)
 PIN_GFONTS="5026800714d07231937d92eb4cceabf06e05d74e"   # github.com/google/fonts (OFL fonts: Patrick Hand, Google Sans Flex)
 PIN_GF_PATRICK_SHA256="0f173b3e6cb6d1af25babf7f0057c5ac4ee11f9992b0469bb817e967ef4ad0fc"
 PIN_GF_PATRICK_OFL_SHA256="377f4f9c19e935228552478eb68cc2ed82910988a60ba60e2ac73b09f32d02d1"
@@ -601,7 +604,7 @@ aur_fetch() {
 }
 
 declare -A BR_BUILT=()   # recipe dir -> 1 (this run)
-BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); II_FAILED=(); WH_BUILT=0; HYPRPM_DEPS=()
+BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); II_FAILED=(); WH_BUILT=0; UC_BUILT=0; HYPRPM_DEPS=()
 
 # build_recipe <chroot dir> [depth]: build the AUR dependencies it needs first (recursively), then the recipe.
 # Skipped when the recipe (and, for AUR, its git head) did not change since the last successful build.
@@ -758,13 +761,38 @@ build_wall_hunt() {
     info "wall-hunt $ver"
 }
 
+# undercover (revolt undercover): a pacman package from the pinned commit + the wallpapers its repository leaves out
+build_undercover() {
+    local d=$BUILD_ROOT/build/src/undercover t ver mac f n=0
+    msg "Building undercover (revolt undercover)"
+    rm -rf "$d"; install -d -o "$(br id -u builder)" "$d"
+    t=$(mktemp -d)
+    git -C "$UC_DIR" archive --format=tar --prefix=undercover/ HEAD | tar -x -C "$t" || { rm -rf "$t"; warn "cannot pack undercover"; return 1; }
+    for f in "$STAGE"/data/undercover/wallpapers/*.{jpg,png}; do
+        [[ -f $f ]] || continue
+        install -m644 "$f" "$t/undercover/wallpapers/"; n=$((n + 1))
+    done
+    tar -cf "$d/undercover.tar" -C "$t" undercover; rm -rf "$t"
+    mac=$(sed -n 's/^MACSHELL_COMMIT *= *\([0-9a-f]*\).*/\1/p' "$UC_DIR/Makefile" | head -1)
+    [[ $mac =~ ^[0-9a-f]{40}$ ]] || { warn "undercover: no MacShell commit in its Makefile"; return 1; }
+    ver="$(sed -n 's/^\t*local base=\([0-9.]*\).*/\1/p' "$UC_DIR/PKGBUILD" | head -1)"
+    ver="${ver:-0}.r$(git -C "$UC_DIR" rev-list --count HEAD).g$(git -C "$UC_DIR" rev-parse --short=7 HEAD)"
+    sed -e "s|@PKGVER@|$ver|" -e "s|@COMMIT@|$(git -C "$UC_DIR" rev-parse HEAD)|" -e "s|@MACSHELL@|$mac|" \
+        "$STAGE/data/undercover/PKGBUILD.in" >"$d/PKGBUILD"
+    chown -R "$(br id -u builder):$(br id -g builder)" "$d"
+    build_recipe /build/src/undercover || return 1
+    UC_BUILT=1
+    info "undercover $ver ($n wallpaper(s) added: $(cd "$STAGE/data/undercover/wallpapers" && ls -- *.jpg *.png 2>/dev/null | tr '\n' ' '))"
+}
+
 prebuild() {
-    BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); II_FAILED=(); WH_BUILT=0; HYPRPM_DEPS=()
+    BR_FAILED=(); II_BUILT=0; II_BUILT_NAMES=(); II_FAILED=(); WH_BUILT=0; UC_BUILT=0; HYPRPM_DEPS=()
     rm -f "$PREBUILT"/*.info
     buildroot_prepare
     build_keyring_pkg
     build_ii_packages
     build_wall_hunt || { BR_FAILED+=(wall-hunt); warn "wall-hunt is NOT in this ISO: the default wallpaper will be the dots' ~/Photos/wall.jpg instead of eye-of-yhwh (log: $STATE_DIR/build-wall-hunt.log)"; }
+    build_undercover || { BR_FAILED+=(undercover); warn "undercover is NOT in this ISO (log: $STATE_DIR/build-undercover.log)"; }
     build_python  || BR_FAILED+=(python)
     build_hyprpm  || BR_FAILED+=(hyprpm-plugins)
     buildroot_umount
@@ -779,6 +807,7 @@ write_ii_packages() {
         echo "BA_II_PKGS=("
         for p in "${II_BUILT_NAMES[@]}" "${II_EXTRA_PKGS[@]}"; do echo "    $p"; done
         ((${WH_BUILT:-0})) && echo "    wall-hunt"
+        ((${UC_BUILT:-0})) && echo "    undercover"
         echo "    # runtime libraries of the prebuilt Hyprland plugins"
         for p in "${HYPRPM_DEPS[@]}"; do echo "    $p"; done
         echo ")"
@@ -1139,6 +1168,7 @@ main() {
     sync_repo "$E4_URL" "$E4_DIR" "end4-pC" "$(pin "$PIN_E4")"
     sync_repo "$LAZYVIM_URL" "$LAZYVIM_DIR" "LazyVim starter" "$(pin "$PIN_LAZYVIM")"
     sync_repo "$WH_URL" "$WH_DIR" "wall-hunt" "$(pin "$PIN_WALLHUNT")"
+    sync_repo "$UC_URL" "$UC_DIR" "undercover" "$(pin "$PIN_UNDERCOVER")"
 
     ba_step $((++step)) "$steps" "Repositories and keyrings"
     install_artools_conf

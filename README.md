@@ -182,10 +182,12 @@ rail, before "All"; in "All" its sections come first):
 - **Wallpaper**: the current wallpaper and the live scene's state; pick a wallpaper, pause / resume, a random scene,
   back to Eye of YHWH; pause switch; frame-rate cap (15 / 30 / 60 / 120, `revolt wpapermgr fps N`).
 - **The eye looks at the terminal** (wall-hunt's `~/.config/wall-hunt/config.toml`, applied live): on/off, where it
-  looks (last line / text cursor / window), when (always / when the mouse stops / after 0.5 s / 2 s), pupil, and
-  "Look away from passwords" (wall-hunt turns the eye away while the focused terminal asks for a password - it only
-  reads the terminal's echo/line-mode settings, never what is typed).
-  The last line needs kitty's remote control socket: `revolt wpapermgr kitty` adds `listen_on` to kitty.conf (the
+  looks (text cursor - the default since wall-hunt a337376 / last line / window), when (always / when the mouse
+  stops / after 0.5 s / 2 s), pupil, "Look away from passwords" (wall-hunt turns the eye away while the focused
+  terminal asks for a password - it only reads the terminal's echo/line-mode settings, never what is typed) and
+  "Wide pupils for password crackers" (the pupil fills the iris while hashcat or an aircrack-ng tool runs in the
+  focused terminal; `revolt wpapermgr option crackers on|off|"hashcat john ..."`).
+  The text cursor and the last line need kitty's remote control socket: `revolt wpapermgr kitty` adds `listen_on` to kitty.conf (the
   Wallpaper card has a button while it is missing).
 - **System**: health check (`revolt doctor --json`; last result with its problems, "Check now", "Fix" and the full
   report in a terminal).
@@ -239,6 +241,22 @@ becomes Gruvbox Yellow. `revolt wpapermgr` only manages wallpapers.
 The integration patch is versioned: the applied copy is kept as `.revolt-integration.patch` in the config; `revolt
 wpapermgr integrate` replaces an older integration (also the first one, from its `*.orig` backups). The installer puts
 the patch in `/usr/share/revolt-os/` (newest; the wall-hunt package carries a copy too).
+
+## Undercover: `revolt undercover` (GUI option only)
+
+[undercover](https://github.com/nazwasadfh/undercover) (pinned: `PIN_UNDERCOVER`) makes the session look like
+Windows 10, Windows 11, macOS or an operations console, and puts everything back. build-iso packages it (with
+MacShell for `--macos`) and adds the wallpapers its repository leaves out on purpose: put `win10.jpg` and `win11.jpg`
+(or `.png`; `macos.jpg` optional) in `src/data/undercover/wallpapers/` before building. Without them undercover uses
+its own drawings. The Microsoft wallpapers are not free to redistribute: keep such an ISO to yourself.
+
+    revolt undercover win11          # on (win10, win11, macos, hacker)
+    revolt undercover off            # back to your desktop
+    revolt undercover status
+    revolt undercover ...            # anything else goes to undercover itself
+
+ReVolt options -> System has a card with the four profiles. While a disguise is on, the shell is stopped (undercover
+starts it again on `off`). Settings: `~/.config/undercover/undercover.conf`.
 
 ## illogical-impulse + end4-pC (GUI option only)
 

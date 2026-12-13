@@ -620,6 +620,96 @@ index 0000000..9bfef2e
 +        }
 +    }
 +}
+diff --git a/modules/ii/settings/DashboardRevoltUndercoverCard.qml b/modules/ii/settings/DashboardRevoltUndercoverCard.qml
+new file mode 100644
+index 0000000..71854de
+--- /dev/null
++++ b/modules/ii/settings/DashboardRevoltUndercoverCard.qml
+@@ -0,0 +1,84 @@
++import QtQuick
++import QtQuick.Layouts
++import qs
++import qs.services
++import qs.modules.common
++import qs.modules.common.widgets
++
++// Revolt patch: undercover (revolt undercover) - the session looks like Windows 10 / 11, macOS or a hacker console.
++// While it is on, this shell is stopped (undercover starts it again on "off"), so there is no "off" button here:
++// undercover's own desktop has it, and so does `revolt undercover off`.
++DashboardCard {
++    id: root
++
++    readonly property bool installed: RevoltSystem.status?.undercover?.installed ?? false
++    readonly property var profiles: [
++        { id: "win10", label: "Windows 10", icon: "window" },
++        { id: "win11", label: "Windows 11", icon: "grid_view" },
++        { id: "macos", label: "macOS", icon: "laptop_mac" },
++        { id: "hacker", label: Translation.tr("Hacker"), icon: "terminal" }
++    ]
++
++    tint: Appearance.colors.colLayer1
++
++    function start(id) {
++        GlobalStates.settingsOpen = false;
++        RevoltSystem.run(["undercover", id, "on"]);
++    }
++
++    ColumnLayout {
++        anchors.fill: parent
++        anchors.margins: 16
++        spacing: 10
++
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: 12
++
++            MaterialShapeWrappedMaterialSymbol {
++                shape: MaterialShape.Shape.Clover4Leaf
++                text: "domino_mask"
++                iconSize: 24
++                fill: 1
++                padding: 10
++                color: Appearance.colors.colPrimary
++                colSymbol: Appearance.colors.colOnPrimary
++            }
++
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++                StyledText {
++                    text: Translation.tr("Undercover")
++                    font.pixelSize: Appearance.font.pixelSize.larger
++                    font.weight: Font.DemiBold
++                    color: Appearance.colors.colOnLayer1
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: root.installed
++                        ? Translation.tr("Look like another system from across the room. Back: undercover's own menu or `revolt undercover off`")
++                        : Translation.tr("undercover is not installed (package: undercover)")
++                    elide: Text.ElideRight
++                    font.pixelSize: Appearance.font.pixelSize.smaller
++                    color: Appearance.colors.colSubtext
++                }
++            }
++        }
++
++        Flow {
++            Layout.fillWidth: true
++            spacing: 8
++            Repeater {
++                model: root.profiles
++                delegate: DashboardRevoltButton {
++                    required property var modelData
++                    enabled: root.installed
++                    iconName: modelData.icon
++                    label: modelData.label
++                    run: () => root.start(modelData.id)
++                }
++            }
++        }
++    }
++}
 diff --git a/modules/ii/settings/DashboardRevoltWallpaperCard.qml b/modules/ii/settings/DashboardRevoltWallpaperCard.qml
 new file mode 100644
 index 0000000..99da65b
@@ -1039,10 +1129,10 @@ index f3c3462..0c42a62 100644
      }
  }
 diff --git a/modules/ii/settings/DashboardSettingsCatalog.qml b/modules/ii/settings/DashboardSettingsCatalog.qml
-index 7a7e1aa..30cf691 100644
+index 7a7e1aa..91fa539 100644
 --- a/modules/ii/settings/DashboardSettingsCatalog.qml
 +++ b/modules/ii/settings/DashboardSettingsCatalog.qml
-@@ -110,6 +110,14 @@ QtObject {
+@@ -110,6 +110,15 @@ QtObject {
      })
  
      readonly property var custom: ({
@@ -1050,14 +1140,15 @@ index 7a7e1aa..30cf691 100644
 +        "revolt:Scene paused": { type: "switch", get: () => RevoltSystem.wallpaper.paused ?? false, set: v => RevoltSystem.run(["wpapermgr", v ? "pause" : "resume"]) },
 +        "revolt:Frame rate": { type: "select", get: () => RevoltSystem.status?.fps ?? 30, set: v => RevoltSystem.run(["wpapermgr", "fps", v]), options: [{ displayName: "15", icon: "battery_saver", value: 15 }, { displayName: "30", icon: "speed", value: 30 }, { displayName: "60", icon: "bolt", value: 60 }, { displayName: "120", icon: "rocket_launch", value: 120 }] },
 +        "revolt:Gaze": { type: "switch", get: () => RevoltSystem.gaze.enabled ?? true, set: v => RevoltSystem.run(["wpapermgr", "option", "enabled", v ? "true" : "false"]) },
-+        "revolt:Gaze target": { type: "select", get: () => RevoltSystem.gaze.look_at ?? "last_line", set: v => RevoltSystem.run(["wpapermgr", "option", "look_at", v]), options: [{ displayName: Translation.tr("Last line"), icon: "vertical_align_bottom", value: "last_line" }, { displayName: Translation.tr("Text cursor"), icon: "text_select_end", value: "cursor" }, { displayName: Translation.tr("Window"), icon: "select_window", value: "window" }] },
++        "revolt:Gaze target": { type: "select", get: () => RevoltSystem.gaze.look_at ?? "cursor", set: v => RevoltSystem.run(["wpapermgr", "option", "look_at", v]), options: [{ displayName: Translation.tr("Text cursor"), icon: "text_select_end", value: "cursor" }, { displayName: Translation.tr("Last line"), icon: "vertical_align_bottom", value: "last_line" }, { displayName: Translation.tr("Window"), icon: "select_window", value: "window" }] },
 +        "revolt:Gaze delay": { type: "select", get: () => Number(RevoltSystem.gaze.idle ?? 0), set: v => RevoltSystem.run(["wpapermgr", "option", "idle", v]), options: [{ displayName: Translation.tr("Always"), icon: "visibility", value: 0 }, { displayName: Translation.tr("Mouse still"), icon: "mouse", value: 0.001 }, { displayName: "0.5 s", icon: "timer", value: 0.5 }, { displayName: "2 s", icon: "hourglass_bottom", value: 2 }] },
 +        "revolt:Gaze password": { type: "switch", get: () => RevoltSystem.gaze.look_away_on_password ?? true, set: v => RevoltSystem.run(["wpapermgr", "option", "look_away_on_password", v ? "true" : "false"]) },
++        "revolt:Gaze crackers": { type: "switch", get: () => (RevoltSystem.gaze.crackers ?? ["hashcat"]).length > 0, set: v => RevoltSystem.run(["wpapermgr", "option", "crackers", v ? "on" : "off"]) },
 +        "revolt:Gaze pupil": { type: "select", get: () => Number(RevoltSystem.gaze.pupil ?? 1), set: v => RevoltSystem.run(["wpapermgr", "option", "pupil", v]), options: [{ displayName: Translation.tr("Same"), icon: "radio_button_unchecked", value: 0 }, { displayName: Translation.tr("Wider"), icon: "adjust", value: 1 }, { displayName: Translation.tr("Very wide"), icon: "radio_button_checked", value: 2 }] },
          "bar:Claude Code": { type: "switch", get: () => Config.options.bar.aiUsage.claudeEnabled, set: v => { Config.options.bar.aiUsage.claudeEnabled = v; } },
          "bar:Codex": { type: "switch", get: () => Config.options.bar.aiUsage.codexEnabled, set: v => { Config.options.bar.aiUsage.codexEnabled = v; } },
          "bar:Bar style": { type: "select", get: () => Config.options.bar.cornerStyle, set: v => { Config.options.bar.cornerStyle = v; }, options: [{ displayName: Translation.tr("Hug"), icon: "line_curve", value: 0 }, { displayName: Translation.tr("Split Hug"), icon: "splitscreen", value: 6 }, { displayName: Translation.tr("Float"), icon: "view_day", value: 1 }, { displayName: Translation.tr("Islands"), icon: "crop_3_2", value: 2 }, { displayName: Translation.tr("M3"), icon: "interests", value: 3 }, { displayName: Translation.tr("M3 Hug"), icon: "category", value: 4 }, { displayName: Translation.tr("Panel"), icon: "toolbar", value: 5 }] },
-@@ -224,6 +232,44 @@ QtObject {
+@@ -224,6 +233,46 @@ QtObject {
      })
  
      readonly property var sections: [
@@ -1090,20 +1181,22 @@ index 7a7e1aa..30cf691 100644
 +                { type: "select", key: "revolt:Gaze target", title: Translation.tr("Where it looks"), icon: "my_location", kw: "revolt eye gaze terminal last line cursor window" },
 +                { type: "select", key: "revolt:Gaze delay", title: Translation.tr("When"), icon: "timer", kw: "revolt eye gaze idle mouse delay" },
 +                { type: "select", key: "revolt:Gaze pupil", title: Translation.tr("Pupil"), icon: "adjust", kw: "revolt eye gaze pupil wide" },
-+                { type: "toggle", key: "revolt:Gaze password", title: Translation.tr("Look away from passwords"), icon: "password", kw: "revolt eye gaze password sudo look away privacy" }
++                { type: "toggle", key: "revolt:Gaze password", title: Translation.tr("Look away from passwords"), icon: "password", kw: "revolt eye gaze password sudo look away privacy" },
++                { type: "toggle", key: "revolt:Gaze crackers", title: Translation.tr("Wide pupils for password crackers"), icon: "key", kw: "revolt eye gaze pupil hashcat aircrack-ng airmon-ng airodump-ng aireplay-ng cracker crack wide" }
 +            ]
 +        },
 +        {
 +            page: Translation.tr("ReVolt options"), title: Translation.tr("System"), icon: "health_and_safety", ordered: true, cards: [
 +                { type: "rvhealth", key: "revolt:Health", title: Translation.tr("Health check"), kw: "revolt health check doctor fix problems snapper firewall luks zram dma iommu" },
-+                { type: "rvports", key: "revolt:Ports", title: Translation.tr("Firewall ports"), kw: "revolt firewall ports open close tcp udp ssh kde connect localsend syncthing nftables incoming" }
++                { type: "rvports", key: "revolt:Ports", title: Translation.tr("Firewall ports"), kw: "revolt firewall ports open close tcp udp ssh kde connect localsend syncthing nftables incoming" },
++                { type: "rvundercover", key: "revolt:Undercover", title: Translation.tr("Undercover"), kw: "revolt undercover disguise windows 10 11 macos hacker console kali" }
 +            ]
 +        },
          {
              page: Translation.tr("Bar"), title: Translation.tr("AI Usage"), icon: "neurology", requires: "aiUsage", cards: [
                  { type: "toggle", key: "bar:Claude Code", title: Translation.tr("Claude Code"), icon: "terminal", kw: "ai usage provider anthropic enable disable" },
 diff --git a/modules/ii/settings/DashboardSettingsPage.qml b/modules/ii/settings/DashboardSettingsPage.qml
-index 620230e..146195d 100644
+index 620230e..91d7eaf 100644
 --- a/modules/ii/settings/DashboardSettingsPage.qml
 +++ b/modules/ii/settings/DashboardSettingsPage.qml
 @@ -32,6 +32,8 @@ Item {
@@ -1137,7 +1230,7 @@ index 620230e..146195d 100644
  
      readonly property var railDimmed: {
          const dim = {};
-@@ -80,7 +87,13 @@ Item {
+@@ -80,7 +87,14 @@ Item {
  
      function baseSpan(type) {
          if (type === "style") return [2, 2];
@@ -1146,13 +1239,14 @@ index 620230e..146195d 100644
 +        if (type === "barpos") return [2, 2];
 +        if (type === "rvwall") return [2, 2];
 +        if (type === "rvhealth") return [4, 2];
++        if (type === "rvundercover") return [4, 1];
 +        if (type === "rvinfo") return [4, 1];
 +        if (type === "rvstat") return [1, 1];
 +        if (type === "rvports") return [4, RevoltSystem.portsRows];
          if (type === "weathermap") return [4, 2];
          if (type === "webapps") return [4, 3];
          if (type === "batterystyle") return [4, 2];
-@@ -102,9 +115,7 @@ Item {
+@@ -102,9 +116,7 @@ Item {
          { id: "hero:glass", type: "toggle", key: "interface:Glassy UI", title: Translation.tr("Glassy UI"), icon: "water_drop", section: Translation.tr("Interface"), kw: "glassy ui liquid glass frosted blur translucent ui panels bar sidebars dock widgets" },
          { id: "hero:collage", type: "toggle", key: "desktop:Collage enable", title: Translation.tr("Multiple wallpapers"), icon: "grid_view", section: Translation.tr("Desktop"), kw: "multiple wallpapers collage tiles" },
          { id: "hero:centered", type: "toggle", key: "desktop:Wallpaper/Centered wallpaper/Enable", title: Translation.tr("Centered wallpaper"), icon: "filter_center_focus", section: Translation.tr("Desktop"), kw: "centered wallpaper" },
@@ -1162,7 +1256,7 @@ index 620230e..146195d 100644
          { id: "hero:barpos", type: "barpos", title: Translation.tr("Bar position"), section: Translation.tr("Bar"), kw: "bar position top bottom left right vertical panel" },
          { id: "hero:tooltips", type: "toggle", w: 2, searchable: true, key: "bar:Tooltips/Enable", title: Translation.tr("Tooltips"), icon: "tooltip", section: Translation.tr("Bar"), kw: "bar tooltips enable hover" },
          { id: "hero:tooltipsClick", type: "toggle", w: 2, searchable: true, key: "bar:Click to show", title: Translation.tr("Click to show"), icon: "ads_click", section: Translation.tr("Bar"), kw: "bar tooltips click to show" },
-@@ -113,8 +124,18 @@ Item {
+@@ -113,8 +125,18 @@ Item {
  
      readonly property var allEntries: {
          const list = [];
@@ -1181,7 +1275,7 @@ index 620230e..146195d 100644
              list.push({ id: "section:" + si, kind: "header", requires: section.requires ?? "", when: section.when ?? "", title: section.title, icon: section.icon, page: section.page ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, count: section.cards.length });
              section.cards.forEach(card => list.push(Object.assign({
                  id: card.key, kind: "card", ordered: section.ordered ?? false, requires: section.requires ?? "", when: card.when ?? section.when ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, kw: card.kw ?? ""
-@@ -283,7 +304,7 @@ Item {
+@@ -283,7 +305,7 @@ Item {
                      items.push({ entry: e, w: 4, h: 1, header: true });
                      const cards = [];
                      i++;
@@ -1190,7 +1284,7 @@ index 620230e..146195d 100644
                          if (isVisibleEntry(allEntries[i])) cards.push(allEntries[i]);
                          i++;
                      }
-@@ -393,7 +414,8 @@ Item {
+@@ -393,7 +415,8 @@ Item {
      }
  
      readonly property var tokens: normalized(query).split(/\s+/).filter(t => t.length > 0)
@@ -1200,7 +1294,7 @@ index 620230e..146195d 100644
      readonly property var layoutMap: layoutResult.map
  
      onTokensChanged: flick.contentY = 0
-@@ -625,6 +647,11 @@ Item {
+@@ -625,6 +648,12 @@ Item {
                              : modelData.type === "webapps" ? webappsComponent
                              : modelData.type === "batterystyle" ? batteryStyleComponent
                              : modelData.type === "widgets" ? widgetsComponent
@@ -1209,10 +1303,11 @@ index 620230e..146195d 100644
 +                            : modelData.type === "rvinfo" ? rvInfoComponent
 +                            : modelData.type === "rvstat" ? rvStatComponent
 +                            : modelData.type === "rvports" ? rvPortsComponent
++                            : modelData.type === "rvundercover" ? rvUndercoverComponent
                              : selectComponent
  
                          Component {
-@@ -1012,6 +1039,67 @@ Item {
+@@ -1012,6 +1041,79 @@ Item {
                              }
                          }
  
@@ -1228,6 +1323,18 @@ index 620230e..146195d 100644
 +                                travelY: slot.modelData.travelY
 +                            }
 +                        }
++                        Component {
++                            id: rvUndercoverComponent
++                            DashboardRevoltUndercoverCard {
++                                anchors.fill: parent
++                                pager: root.pager
++                                staggerMs: root.staggerMs
++                                animIndex: slot.index % 6
++                                travelX: slot.modelData.travelX
++                                travelY: slot.modelData.travelY
++                            }
++                        }
++
 +                        Component {
 +                            id: rvHealthComponent
 +                            DashboardRevoltHealthCard {
