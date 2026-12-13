@@ -249,7 +249,7 @@ but from the ISO:
 - **Packages:** ii's meta packages (`sdata/dist-arch/*`, incl. quickshell and microtex) and their AUR dependencies were built by
   build-iso and are installed from the offline repo. ii's installer then runs with
   `--skip-alldeps --force --skip-sysupdate --skip-plasmaintg --skip-fish --skip-allsetups`: it only installs its config
-  files - no yay, no AUR, no network. (An ISO built with `--no-prebuild` falls back to ii's own dependency step, online.)
+  files - no yay, no AUR, no network. If a meta package could not be built, the installer still skips ii's dependency step (which compiles quickshell) and installs only that package's dependencies online; quickshell itself then comes as a binary (`quickshell-git` from Chaotic-AUR or `quickshell` from Arch). (An ISO built with `--no-prebuild` falls back to ii's own dependency step, online.)
 - **Python venv** (`~/.local/state/quickshell/.venv`): created offline from the bundled Python 3.12 (`/opt/revolt-os/python`)
   and the prebuilt wheels - only if ii's `requirements.txt` matches the one they were built from, otherwise online with `uv`.
 - `ii`'s setups step needs a running init, so its dinit equivalents are applied directly (i2c group + module, ydotool and

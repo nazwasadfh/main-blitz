@@ -130,7 +130,8 @@ BA_USER_SERVICES=(pipewire pipewire-pulse wireplumber)
 # illogical-impulse: written by build-iso (ii-packages.sh):
 #   BA_II_BUILT=1  its meta packages (incl. quickshell, microtex and AUR dependencies) were built for this ISO
 #   BA_II_PKGS     what revolt-install installs before running ii's own installer with --skip-alldeps
-BA_II_BUILT=0; BA_II_PKGS=()
+#   BA_II_FAILED   meta packages that could not be built (the installer installs their dependencies instead)
+BA_II_BUILT=0; BA_II_PKGS=(); BA_II_FAILED=()
 BA_LIB_DIR=$(dirname "${BASH_SOURCE[0]}")
 # shellcheck disable=SC1091
 [[ -r $BA_LIB_DIR/ii-packages.sh ]] && . "$BA_LIB_DIR/ii-packages.sh"

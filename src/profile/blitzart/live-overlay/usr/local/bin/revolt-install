@@ -1244,7 +1244,7 @@ phase_ii_deps() { # ii's packages - built for this ISO by build-iso (quickshell,
     ((GUI)) || return 0
     [[ -f $SHARE/dots-hyprland.tar.xz ]] || return 0
     ((${#BA_II_PKGS[@]})) || return 0
-    msg "Installing illogical-impulse's packages ($( ((BA_II_BUILT)) && echo 'prebuilt, from the ISO' || echo 'dependencies only'))"
+    msg "Installing illogical-impulse's packages ($( ((BA_II_BUILT)) && echo 'prebuilt, from the ISO' || { ((${#BA_II_FAILED[@]})) && echo "prebuilt, except ${BA_II_FAILED[*]}"; } || echo 'dependencies only'))"
     tpac_each "${BA_II_PKGS[@]}" || warn "some illogical-impulse packages are missing - ii may not work completely"
     [[ -d $MNT/usr/share/icons/$REVOLT_CURSOR ]] || warn "cursor theme $REVOLT_CURSOR is not installed (ii's packages) - the default cursor is used until it is"
 }
@@ -1279,6 +1279,31 @@ ii_venv() {
         uv venv --prompt .venv "$V" -p 3.12 || true
         . "$V/bin/activate" && uv pip install -r "$HOME/.cache/dots-hyprland/sdata/uv/requirements.txt"
     ' || warn "the python venv for the shell could not be created (run ii's ./setup install-setups later)"
+}
+
+# Some of ii's meta packages could not be built for this ISO (BA_II_FAILED): instead of ii's own dependency installer
+# (it compiles quickshell and every meta package - a long installation), install only what those would pull in.
+# quickshell itself, if it is among them, as a binary package: quickshell-git (Chaotic-AUR) or quickshell (Arch).
+ii_missing_deps() {
+    local u=$1 m q all=() deps=()
+    ((NET)) || { warn "offline: the dependencies of ${BA_II_FAILED[*]} cannot be installed - ii may not work completely"; return 0; }
+    for m in "${BA_II_FAILED[@]}"; do
+        [[ $m =~ ^[A-Za-z0-9._+-]+$ ]] || continue
+        if [[ $m == illogical-impulse-quickshell-git ]]; then
+            for q in quickshell-git quickshell; do
+                if ach pacman -Si "$q" >/dev/null 2>&1; then all+=("$q"); info "quickshell: binary package $q (not built from source)"; break; fi
+            done
+        fi
+        mapfile -t deps < <(ach runuser -l "$u" -c "cd ~/.cache/dots-hyprland/sdata/dist-arch/$m 2>/dev/null && source ./PKGBUILD >/dev/null 2>&1 && printf '%s\n' \"\${depends[@]}\"" \
+                            | sed -E 's/[<>=].*//' | grep -E '^[A-Za-z0-9@._+-]+$')
+        all+=("${deps[@]}")
+    done
+    mapfile -t all < <(printf '%s\n' "${all[@]}" | sort -u)
+    ((${#all[@]})) || return 0
+    msg "Installing the dependencies of ii's packages not prebuilt for this ISO (${BA_II_FAILED[*]})"
+    ach runuser -l "$u" -c "yay -S --needed --noconfirm --asdeps --sudoloop ${all[*]}" \
+        || warn "some dependencies of ${BA_II_FAILED[*]} could not be installed - ii may not work completely"
+    return 0
 }
 
 readonly II_SUDOERS=zzz-revolt-install   # sorts last: in sudoers the LAST matching rule wins
@@ -1424,6 +1449,9 @@ phase_ii() { # graphical option only (runs AFTER the full upgrade)
     # packages built for this ISO -> ii only installs its config files (--skip-alldeps: no yay, no AUR, no network)
     local ii_flags="--force --skip-sysupdate --skip-plasmaintg --skip-fish --skip-allsetups"
     if ((BA_II_BUILT)); then
+        ii_flags+=" --skip-alldeps"
+    elif ((${#BA_II_FAILED[@]})); then   # prebuilt except a few: their dependencies only, nothing compiled by ii
+        ii_missing_deps "$u"
         ii_flags+=" --skip-alldeps"
     elif ((!NET)); then
         ii_cleanup; trap - EXIT INT TERM
