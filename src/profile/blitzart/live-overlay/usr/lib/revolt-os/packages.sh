@@ -132,7 +132,8 @@ BA_USER_SERVICES=(pipewire pipewire-pulse wireplumber)
 #   BA_II_BUILT=1  its meta packages (incl. quickshell, microtex and AUR dependencies) were built for this ISO
 #   BA_II_PKGS     what revolt-install installs before running ii's own installer with --skip-alldeps
 #   BA_II_FAILED   meta packages that could not be built (the installer installs their dependencies instead)
-BA_II_BUILT=0; BA_II_PKGS=(); BA_II_FAILED=()
+#   BA_II_FAILED_DEPS  their dependencies (cached in the offline repo where they exist)
+BA_II_BUILT=0; BA_II_PKGS=(); BA_II_FAILED=(); BA_II_FAILED_DEPS=()
 BA_LIB_DIR=$(dirname "${BASH_SOURCE[0]}")
 # shellcheck disable=SC1091
 [[ -r $BA_LIB_DIR/ii-packages.sh ]] && . "$BA_LIB_DIR/ii-packages.sh"
@@ -141,7 +142,7 @@ ba_kernel_pkgs() { local k; for k in "${BA_KERNELS[@]}"; do printf '%s\n' "$k" "
 
 # the essential part of the offline repo (build-iso fails if one of these does not exist)
 ba_core_offline_pkgs() {
-    printf '%s\n' "${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}" "${BA_GUI_PKGS[@]}" "${BA_II_PKGS[@]}" \
+    printf '%s\n' "${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}" "${BA_GUI_PKGS[@]}" "${BA_II_PKGS[@]}" "${BA_II_FAILED_DEPS[@]}" \
         "${BA_REPO_KEYRING_PKGS[@]}" "${BA_REPO_PKGS[@]}" "${BA_FIREWALL_PKGS[@]}" "${BA_DMA_PKGS[@]}"
     ba_kernel_pkgs
 }

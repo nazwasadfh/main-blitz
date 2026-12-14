@@ -1317,7 +1317,15 @@ ii_venv() {
 # quickshell itself, if it is among them, as a binary package: quickshell-git (Chaotic-AUR) or quickshell (Arch).
 ii_missing_deps() {
     local u=$1 m q all=() deps=()
-    ((NET)) || { warn "offline: the dependencies of ${BA_II_FAILED[*]} cannot be installed - ii may not work completely"; return 0; }
+    if ((!NET)); then   # offline: their dependencies that this ISO carries (build-iso cached them)
+        msg "Installing the dependencies of ii's packages not prebuilt for this ISO (${BA_II_FAILED[*]}) - offline"
+        for q in quickshell-git quickshell; do
+            [[ " ${BA_II_FAILED[*]} " == *" illogical-impulse-quickshell-git "* ]] && iso_pkg "$q" && { all+=("$q"); break; }
+        done
+        all+=("${BA_II_FAILED_DEPS[@]}")
+        ((${#all[@]})) && { tpac_each "${all[@]}" || warn "some of them are missing - the shell may lack a font or a theme"; }
+        return 0
+    fi
     for m in "${BA_II_FAILED[@]}"; do
         [[ $m =~ ^[A-Za-z0-9._+-]+$ ]] || continue
         if [[ $m == illogical-impulse-quickshell-git ]]; then

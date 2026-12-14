@@ -2,3 +2,6 @@
 type    = process
 command = /usr/local/bin/revolt-grub-btrfsd
 restart = true
+# after the root file system is read-write, the file systems are mounted and udev runs (starting earlier holds
+# files open on / and the remount for fsck fails: "root-ro ... exit code 32" and the whole boot stops)
+depends-on = local.target

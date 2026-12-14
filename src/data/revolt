@@ -2437,7 +2437,8 @@ guard_print() { # N [all]
 guard_setup() {
     ((EUID == 0)) || die "run it with sudo"
     [[ -x $GUARD_BIN ]] || die "$GUARD_BIN is missing (reinstall: cp /usr/share/revolt-os/revolt-guard $GUARD_BIN)"
-    if [[ ! -e /etc/dinit.d/revolt-guard ]]; then install -Dm644 /usr/share/revolt-os/revolt-guard.dinit /etc/dinit.d/revolt-guard; fi
+    # (re)write the service: older ones lacked "depends-on = local.target" and stopped the boot (root-ro, exit 32)
+    install -Dm644 /usr/share/revolt-os/revolt-guard.dinit /etc/dinit.d/revolt-guard
     for h in 00-revolt-guard-pre.hook zzz-revolt-guard-post.hook; do
         [[ -e /etc/pacman.d/hooks/$h ]] || install -Dm644 "/usr/share/revolt-os/$h" "/etc/pacman.d/hooks/$h"
     done
