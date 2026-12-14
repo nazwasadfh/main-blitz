@@ -5,7 +5,7 @@
 #       ./build-iso            # -> Revolt live ISO (installs fully offline)
 #
 # This single file carries the whole ISO profile, the installer (revolt-install) and `revolt`. At build time it
-#   - fetches the dots (nazwasadfh/dots), oh-my-zsh, sddm-slice, illogical-impulse, end4-pC, fonts
+#   - fetches the dots (nazwasadfh/dots), oh-my-zsh, illogical-impulse, end4-pC, fonts
 #   - builds what only exists as source (illogical-impulse's meta packages, quickshell, microtex, AUR dependencies,
 #     the Hyprland plugins, a Python 3.12 + wheels for ii's venv) in a CLEAN CHROOT as an unprivileged user
 #   - signs those packages with a Revolt key generated on this machine
@@ -20,8 +20,6 @@ readonly DOTS_URL="${REVOLT_DOTS_URL:-https://github.com/nazwasadfh/dots}"
 readonly DOTS_DIR="${REVOLT_DOTS_DIR:-/tmp/revolt-dots}"
 readonly OMZ_URL="https://github.com/ohmyzsh/ohmyzsh"
 readonly OMZ_DIR="/tmp/revolt-omz"
-readonly SDDM_URL="https://github.com/EricKotato/sddm-slice"
-readonly SDDM_DIR="/tmp/revolt-sddm-slice"
 readonly II_URL="https://github.com/end-4/dots-hyprland"
 readonly II_DIR="/tmp/revolt-dots-hyprland"
 readonly E4_URL="https://github.com/pctrade/end4-pC"
@@ -49,7 +47,6 @@ readonly II_EXTRA_PKGS=(yay uv rsync git base-devel bluez bluez-utils bluez-dini
 # AUR packages built for illogical-impulse follow the AUR heads (the meta packages themselves come from PIN_II).
 # BEGIN PINS
 PIN_OMZ="799f9a8a8ae16e2b6a46dd3e9a9bd657bf614825"
-PIN_SDDM="98996b49e0d5657f94cc0cfb71480da76c83b008"
 PIN_II="21733c3ca7f4edc20faafedea844dc96002c6f7f"
 PIN_E4="a28f6f7035e785fc61eee6cc004f8508779a9776"
 PIN_LAZYVIM="803bc181d7c0d6d5eeba9274d9be49b287294d99"
@@ -937,17 +934,6 @@ offline_selfcheck() {
     else warn "offline repo is NOT complete (${base_miss[*]}) - the installer will need the network"; fi
 }
 
-# sddm-slice has Qt6 imports (Qt5Compat.GraphicalEffects) but its metadata.desktop has no QtVersion,
-# so SDDM starts the Qt5 greeter and fails with "Library import requires a version".
-patch_sddm_theme() {
-    local md=$1/metadata.desktop
-    [[ -f $md ]] || { warn "sddm-slice has no metadata.desktop"; return 0; }
-    if grep -q '^QtVersion=' "$md"; then sed -i 's/^QtVersion=.*/QtVersion=6/' "$md"
-    else sed -i -e '$a\' "$md"; echo 'QtVersion=6' >>"$md"; fi
-    # Qt6 resolves this module without a version
-    sed -i 's/^import QtQuick\.VirtualKeyboard [0-9.]*$/import QtQuick.VirtualKeyboard/' "$1"/Main.qml "$1"/slice/*.qml 2>/dev/null || true
-    info "sddm-slice patched for the Qt6 greeter (QtVersion=6)"
-}
 
 # Fonts named in the dots' illogical-impulse config.json that no Arch/Chaotic package provides in a stable way
 # (the AUR packages download from URLs that move): taken from the Google Fonts repository at a pinned commit and
@@ -1015,14 +1001,16 @@ stage_profile() {
     # LazyVim starter (~/.config/nvim; LazyVim fetches its plugins on the first start of nvim)
     mkdir -p "$sh/nvim"
     (cd "$LAZYVIM_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$sh/nvim"
-    # oh-my-zsh, sddm-slice (no .git)
-    mkdir -p "$sh/oh-my-zsh" "$sh/sddm-theme/sddm-slice"
+    # oh-my-zsh (no .git)
+    mkdir -p "$sh/oh-my-zsh"
     (cd "$OMZ_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$sh/oh-my-zsh"
-    (cd "$SDDM_DIR" && tar --exclude=.git -cf - .) | tar -xf - -C "$sh/sddm-theme/sddm-slice"
-    patch_sddm_theme "$sh/sddm-theme/sddm-slice"
+    # Revolt's own SDDM theme (src/data/sddm-theme-revolt)
+    mkdir -p "$sh/sddm-theme"; cp -r "$STAGE/data/sddm-theme-revolt" "$sh/sddm-theme/revolt"
 
     # GRUB theme of the installed system (revolt-install puts it in /usr/share/grub/themes/revolt)
     cp -r "$STAGE/data/grub-theme-installed" "$sh/grub-theme"
+    # the disk-passphrase screen before GRUB (revolt-grub-image builds it into GRUB's EFI image)
+    cp -r "$STAGE/data/luks-screen" "$sh/luks-screen"
     fetch_google_fonts "$sh/fonts"
 
     # illogical-impulse + end4-pC, each packed as one archive (with .git so they can be updated later)
@@ -1162,7 +1150,6 @@ main() {
     ba_step $((++step)) "$steps" "Sources"
     sync_repo "$DOTS_URL" "$DOTS_DIR" "dots" "${REVOLT_DOTS_REF:-}"
     sync_repo "$OMZ_URL" "$OMZ_DIR" "oh-my-zsh" "$(pin "$PIN_OMZ")"
-    sync_repo "$SDDM_URL" "$SDDM_DIR" "sddm-slice theme" "$(pin "$PIN_SDDM")"
     sync_repo "$II_URL" "$II_DIR" "illogical-impulse (dots-hyprland)" "$(pin "$PIN_II")"
     git -C "$II_DIR" submodule update --init --recursive --depth 1 -q || warn "dots-hyprland submodules could not be fetched"
     sync_repo "$E4_URL" "$E4_DIR" "end4-pC" "$(pin "$PIN_E4")"

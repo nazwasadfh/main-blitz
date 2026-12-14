@@ -14,7 +14,7 @@ Artix (dinit) based distro: btrfs + snapper + grub-btrfs, repos artix / arch / c
 
 What `build-iso` does, in order (each phase shows a `[####....] n/7` header):
 
-1. **Sources** - dots (`nazwasadfh/dots`, branch head), oh-my-zsh, sddm-slice, dots-hyprland, end4-pC, wall-hunt (pinned commits),
+1. **Sources** - dots (`nazwasadfh/dots`, branch head), oh-my-zsh, dots-hyprland, end4-pC, wall-hunt (pinned commits),
    two Google fonts (pinned, sha256-checked).
 2. **Keyrings** - one isolated build keyring (the host keyring is never touched): artix + archlinux, **chaotic-aur** and
    **blackarch** (each from its keyring *package*, whose signature is checked against the known signer fingerprints), and a
@@ -100,18 +100,14 @@ revolt-install menu: "Graphical stuff" - default **Yes**. With No the installed 
 (the live ISO is always console-only).
 
 With **Yes**, additionally:
-- `sddm` + `sddm-dinit` (service enabled; never started in the live ISO), theme **sddm-slice**
-  (cloned at build time, copied from the ISO; `/etc/sddm.conf` -> `[Theme] Current=sddm-slice`);
-  theme deps `qt6-5compat`, `qt6-virtualkeyboard`, `ttf-roboto`; `xorg-server` for sddm's X11 greeter.
+- `sddm` + `sddm-dinit` (service enabled; never started in the live ISO), Revolt's own theme **revolt**
+  (`src/data/sddm-theme-revolt`; `/etc/sddm.conf` -> `[Theme] Current=revolt`, see "Login screen" below);
+  `xorg-server` for sddm's X11 greeter.
 - `hyprland`, `hyprpm` (+ `ninja`, for building plugins) (+ portal, hyprlock, hypridle, qt wayland, wl-clipboard, playerctl, brightnessctl, swaybg),
   (the dots' `hypr` directory is NOT copied).
 - `kitty`, `dolphin` and `brave-bin` (chaotic-aur).
 
 Everything is cached in the ISO's offline repo. Built with `-n` it is downloaded instead.
-
-sddm-slice fix: the theme ships Qt6 imports but no `QtVersion` in `metadata.desktop`, so SDDM started the
-Qt5 greeter ("Library import requires a version") and fell back to the default theme. build-iso patches the
-staged theme (`QtVersion=6`) and revolt-install re-checks it when copying the theme to the target.
 
 ### Dark theme (GUI option only)
 
@@ -362,6 +358,80 @@ password. The user created by the installer is a member; add others with `sudo g
 
 The choices are recorded in `/etc/revolt-os/install.conf` for `revolt doctor`.
 
+## Login screen and disk passphrase screen
+
+**Logo**: the Artix logo wearing a red robe (`src/data/logo/revolt-logo.png`, `tools/make-logo.py`). The A is the
+Artix logo's three triangles (Simple Icons' `artixlinux.svg`), in Revolt's neon style - violet neon
+outline, faint violet fill, glow. The robe is flat red cloth in two tones (lit from the left), straight edges
+and sharp folds: a hood on the tip with a sharp peak, and a cloak from the right shoulder past the ground, its hem
+cut on a slant. It is drawn 3/4 as wide as the Artix logo
+(taller, slimmer). GRUB's menus (live ISO and installed system), the passphrase screen and the login screen all show
+it (`tools/make-grub-art.py`).
+
+**SDDM**: Revolt's own theme (`src/data/sddm-theme-revolt`, Qt 6 greeter, plain QtQuick): the Revolt logo on the
+right and one column of text on the left - clock, date, user (`< >` or Up/Down with several users), the
+password as an underlined line (magenta while typing, a shake and "Wrong password" on failure, Caps Lock hint), and
+at the bottom, like GRUB's key hints, the session (click: next, right click: previous) and suspend / reboot / power
+off. Colours, font and clock format: `/usr/share/sddm/themes/revolt/theme.conf`.
+
+**Disk passphrase (before GRUB's menu)**: `/boot` is inside LUKS, so GRUB asks for the passphrase from its EFI image.
+`revolt-grub-image` (run by the installer after grub-install, and by `revolt secureboot grub`) rebuilds that image
+with `grub-mkimage`: a memdisk with the background (`src/data/luks-screen/background.png`) and a small font
+(`revolt.pf2`, DejaVu Sans Mono 20 px, made with grub-mkfont), an early config that hands over to normal mode with
+the screen's script - Revolt's colours, the passphrase prompt, and a retry on a wrong passphrase instead of
+"grub rescue>" - then GRUB's usual menu. Every module is built in, so it also works under Secure Boot (there GRUB
+refuses unsigned fonts and the screen is plain text in the same colours). grub-install's own image is kept as
+`*.grub-install`: `sudo revolt-grub-image --restore` puts it back. Tested in QEMU/OVMF with a LUKS2 (pbkdf2) disk:
+wrong passphrase -> retry, right passphrase -> GRUB's menu.
+
+## Security alerts: `revolt guard`
+
+`revolt-guard` (dinit service, root; `/usr/local/bin/revolt-guard`) writes suspicious events to
+`/var/log/revolt-guard.log` (JSON lines, readable by wheel). `revolt guard notify` - started at login by `revolt
+login` - shows them as desktop notifications (critical ones stay), plus one summary of what happened while you were
+away. ReVolt options -> System -> Security lists the last alerts and the Secure Boot state.
+
+| what | how |
+|---|---|
+| wrong passwords, locked accounts | pam_faillock's records in `/run/faillock` (sudo, su, login, ssh, lock screen) |
+| logins from the network | `who --ips` |
+| new listening ports | `ss` every 20 s; critical when the firewall lets the port in |
+| port scans, repeated attempts | the firewall logs refused attempts (`log prefix "revolt-drop "`, rate-limited) |
+| new USB devices | `udevadm monitor`; a new keyboard is flagged (BadUSB) |
+| kernel modules loaded later on | `/proc/modules` (not during boot, not right after a device was plugged in) |
+| Secure Boot | off although keys are enrolled = critical; any change since the last boot |
+| system files | sha256 of /boot (EFI, kernels, initramfs, grub.cfg, GRUB modules), passwd/shadow/group, sudoers, PAM, SSH, authorized_keys, cron, ld.so.preload, profile.d, modprobe/sysctl, polkit rules, nftables.conf, enabled services, SUID/SGID programs - every 30 min, at start and before every pacman transaction; pacman's own changes become the baseline after it (`revolt fw`, `revolt secureboot` too) |
+
+    revolt guard                  # running?, Secure Boot, last alerts
+    revolt guard log [N]          # the last alerts
+    sudo revolt guard check       # check the files now
+    sudo revolt guard baseline    # accept your own changes
+    sudo revolt guard setup       # older install: service, pacman hooks, firewall log rule
+    sudo revolt guard test
+
+Settings: `/etc/revolt-os/guard.conf` (each watcher on/off, scan thresholds, ports not to report).
+
+## Secure Boot: `revolt secureboot`
+
+Own keys (sbctl) + Microsoft's (`enroll-keys -m`: GPU option ROMs and Windows keep working). GRUB is built for
+Secure Boot: every module it needs is inside `grubx64.efi` (`--modules=...`, list in `common.sh`:
+`ba_sb_grub_modules`) and it is installed with `--disable-shim-lock`; GRUB and every `/boot/vmlinuz-*` are signed,
+`zz-revolt-secureboot.hook` signs new kernels. `/boot` is inside LUKS, so grub.cfg and the initramfs are covered by the
+encryption; the ESP only holds the signed `grubx64.efi`.
+
+The installer prepares it (option "Secure Boot", on by default) and enrolls the keys when the firmware is in Setup
+Mode. Otherwise: firmware -> clear the Secure Boot keys / Setup Mode, boot, `sudo revolt secureboot enroll`. Turning
+Secure Boot ON is always done by you in the firmware.
+
+    revolt secureboot             # state, keys, enrolled, GRUB
+    sudo revolt secureboot setup  # keys, GRUB for Secure Boot, signing, enrolling (older installs too)
+    sudo revolt secureboot sign   # sign again
+
+Notes: with Secure Boot on GRUB is locked down and refuses unsigned fonts, so `05_revolt_secureboot` turns the theme
+off (`lockdown=y`) and the text menu is shown. Snapshots made before the kernels were signed contain unsigned
+kernels: booting them from the snapshot menu needs Secure Boot off. If GRUB says "prohibited by secure boot policy",
+turn Secure Boot off again (Revolt starts as before) and report it.
+
 ## revolt fw (opening ports)
 
 Incoming connections are blocked by the firewall; `revolt fw` opens ports for programs you run:
@@ -392,7 +462,7 @@ come back if loading fails). An `nftables.conf` from before this command gets th
 The menu before the live system starts (kernel entries, language / keyboard / timezone pickers) comes from Artix'
 GRUB files. `build-iso` runs `buildiso` in its stages (`-x`, `-sc`, `-bc`, `-zc`) and rebrands the ISO's `/boot/grub`
 before the image is written: every "Artix" title/text becomes "Revolt" (kernel entries: "From CD/DVD/ISO: Revolt
-(x86_64)"), and the theme gets Revolt's background (a lightning bolt shot through and shattered by a bullet), kernel icons and colours (`src/data/grub-theme`). Kernel
+(x86_64)"), and the theme gets Revolt's background (the Revolt logo), kernel icons and colours (`src/data/grub-theme`). Kernel
 options such as `artixlabel=` / `artixbasedir=` and the ISO volume label are left alone - the initramfs finds the boot
 medium by them. With an artools that cannot build in stages the ISO is built in one go and keeps the Artix menu.
 
@@ -409,7 +479,7 @@ is collected for the final summary.
 
 ## Pinned sources, BlackArch, ii, GRUB (notes)
 
-- **Pins.** oh-my-zsh, sddm-slice, dots-hyprland, end4-pC are fetched at an exact commit, the fonts
+- **Pins.** oh-my-zsh, dots-hyprland, end4-pC, wall-hunt, undercover are fetched at an exact commit, the fonts
   verified by sha256 (`PINS` block in `tools/build-iso.in`). `./build-iso --latest` ignores the pins. `tools/update-pins.sh`
   shows newer upstream versions (`--write` applies them; then run `tools/bundle.sh`). Your own dots follow the branch head
   unless `REVOLT_DOTS_REF=<full sha>` is set.

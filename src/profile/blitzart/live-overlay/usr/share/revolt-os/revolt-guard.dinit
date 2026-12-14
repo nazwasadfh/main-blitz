@@ -1,0 +1,6 @@
+# Revolt: watches for suspicious events (revolt guard; /usr/local/bin/revolt-guard, /etc/revolt-os/guard.conf)
+type = process
+command = /usr/local/bin/revolt-guard daemon
+logfile = /var/log/dinit/revolt-guard.log
+restart = true
+smooth-recovery = true

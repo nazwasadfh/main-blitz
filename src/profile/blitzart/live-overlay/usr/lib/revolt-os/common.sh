@@ -74,3 +74,18 @@ EOF
 
 # ---- warnings summary: count/list what warn() collected in $BA_WARN_LOG
 ba_warn_count() { [[ -n ${BA_WARN_LOG:-} && -s $BA_WARN_LOG ]] && wc -l <"$BA_WARN_LOG" || echo 0; }
+
+# Secure Boot (revolt secureboot, installer): GRUB under Secure Boot is locked down and cannot load modules from
+# /boot/grub, so every module it may need is built into grubx64.efi (and it is installed with --disable-shim-lock:
+# the firmware checks grubx64.efi and the kernels against the keys of sbctl). Prints the modules that exist in $1.
+ba_sb_grub_modules() {
+    local dir=${1:-/usr/lib/grub/x86_64-efi} m out=()
+    for m in all_video boot btrfs cat chain configfile cpuid cryptodisk echo efifwsetup efinet ext2 fat font \
+             gcry_rijndael gcry_sha1 gcry_sha256 gcry_sha512 gettext gfxmenu gfxterm gfxterm_background gzio halt help \
+             iso9660 jpeg keystatus linux loadenv loopback ls lsefi luks luks2 lvm memdisk minicmd normal ntfs \
+             part_gpt part_msdos password_pbkdf2 pbkdf2 png probe reboot regexp search search_fs_file search_fs_uuid \
+             search_label serial sleep smbios squash4 test tpm true video zstd; do
+        [[ -f $dir/$m.mod ]] && out+=("$m")
+    done
+    printf '%s\n' "${out[*]}"
+}

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Revolt: under Secure Boot GRUB is locked down and refuses fonts that are not signed, so the theme would show
+# without text - use the plain text menu then (GRUB sets lockdown=y when Secure Boot is on).
+cat <<'GRUBCFG'
+if [ x"${lockdown}" = xy ]; then
+  unset theme
+  terminal_output console
+fi
+GRUBCFG

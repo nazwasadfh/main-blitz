@@ -1,0 +1,14 @@
+# Revolt: sign every kernel in /boot with the Secure Boot keys (revolt secureboot) after kernel updates/installs
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/grub/*
+Target = boot/*
+
+[Action]
+Description = Signing the kernels for Secure Boot (revolt secureboot)...
+When = PostTransaction
+Exec = /bin/sh -c '[ -x /usr/local/bin/revolt ] && /usr/local/bin/revolt secureboot sign --quiet; exit 0'
+Depends = sbctl

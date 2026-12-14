@@ -21,6 +21,7 @@ BA_BASE_PKGS=(
     linux-firmware intel-ucode amd-ucode
     mkinitcpio artix-keyring artix-archlinux-support archlinux-keyring
     btrfs-progs dosfstools efibootmgr os-prober grub snapper grub-btrfs inotify-tools cryptsetup
+    sbctl libnotify gawk   # Secure Boot (revolt secureboot); revolt guard (notifications, its watchers)
     networkmanager networkmanager-dinit acpid-dinit cronie-dinit
     sudo nano neovim curl wget rsync man-db man-pages
     pacman-contrib reflector
@@ -98,7 +99,7 @@ BA_REPO_KEYRING_PKGS=(chaotic-keyring chaotic-mirrorlist blackarch-keyring black
 BA_REPO_PKGS=(paru)   # chaotic-aur
 
 # Optional graphical stack (revolt-install: "Graphical stuff", on by default).
-# sddm-slice is a Qt6 theme: needs qt6-5compat (Qt5Compat.GraphicalEffects) + qt6-virtualkeyboard.
+# SDDM with Revolt's own theme (plain QtQuick, Qt 6 greeter); qt6-5compat is also used by the shell (illogical-impulse).
 BA_GUI_PKGS=(
     sddm sddm-dinit qt6-5compat qt6-virtualkeyboard ttf-roboto xorg-server
     hyprland hyprpm ninja xdg-desktop-portal-hyprland hyprlock hypridle qt5-wayland qt6-wayland qt6-svg

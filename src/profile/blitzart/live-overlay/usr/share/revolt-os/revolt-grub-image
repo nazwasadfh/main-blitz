@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# revolt-grub-image - the Revolt disk-passphrase screen. /boot is inside LUKS, so GRUB asks for the passphrase before
+# its menu, from the image on the ESP. grub-install makes that image with a bare text prompt (and a wrong passphrase
+# drops to "grub rescue>"). This rebuilds the image with grub-mkimage: same job, plus a background and a font from a
+# memdisk inside the image, and a retry on a wrong passphrase. Every module GRUB may need is built in, so the same image
+# also works under Secure Boot (there GRUB refuses fonts that are not signed: the screen stays text, in Revolt colours).
+#
+#   revolt-grub-image            rebuild EFI/Revolt/grubx64.efi (and EFI/BOOT/BOOTX64.EFI if it is Revolt's GRUB)
+#   revolt-grub-image --restore  put grub-install's own image back (kept as *.grub-install)
+#   revolt-grub-image --print    show the configs it would build in, change nothing
+# Run it after grub-install (the installer and `revolt secureboot grub` do); sign afterwards under Secure Boot.
+# Files: /usr/share/revolt-os/luks-screen/{background.png,revolt.pf2}
+set -euo pipefail
+ESP=${ESP:-/boot/efi}
+ART=${REVOLT_LUKS_SCREEN:-/usr/share/revolt-os/luks-screen}
+GRUBLIB=/usr/lib/grub/x86_64-efi
+
+die() { echo "revolt-grub-image: $*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+targets() {
+    local f
+    for f in "$ESP/EFI/Revolt/grubx64.efi" "$ESP/EFI/BOOT/BOOTX64.EFI"; do
+        [[ -f $f ]] || continue
+        [[ $f == */BOOT/* ]] && ! grep -aq 'grub rescue>' "$f" && continue
+        echo "$f"
+    done
+}
+
+if [[ ${1:-} == --restore ]]; then
+    n=0
+    for f in $(targets); do [[ -f $f.grub-install ]] && { cp -f "$f.grub-install" "$f"; n=$((n + 1)); }; done
+    echo "restored grub-install's image: $n file(s) (under Secure Boot sign them again: revolt secureboot sign)"
+    exit 0
+fi
+
+((EUID == 0)) || [[ ${1:-} == --print ]] || die "run it as root"
+have grub-mkimage && have grub-probe || die "GRUB's tools are missing"
+cuuid=$(grub-probe --target=cryptodisk_uuid /boot/grub 2>/dev/null || true)
+if [[ -z $cuuid ]]; then echo "revolt-grub-image: /boot is not encrypted - GRUB asks for nothing, nothing to do"; exit 0; fi
+fsuuid=$(grub-probe --target=fs_uuid /boot/grub) || die "cannot find the file system of /boot/grub"
+rel=$(grub-mkrelpath /boot/grub) || die "grub-mkrelpath failed"
+[[ $cuuid =~ ^[0-9a-fA-F-]+$ && $fsuuid =~ ^[0-9a-fA-F-]+$ && $rel =~ ^/[A-Za-z0-9@._/-]+$ ]] || die "unexpected values: $cuuid $fsuuid $rel"
+
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/memdisk"
+art=0
+if [[ -f $ART/background.png && -f $ART/revolt.pf2 ]]; then
+    cp "$ART/background.png" "$ART/revolt.pf2" "$work/memdisk/"; art=1
+fi
+
+# The embedded config runs with GRUB's minimal (rescue) parser - plain commands only. It hands over to normal mode
+# with the screen's script from the memdisk, which has the full script language (if, until ...).
+printf '%s\n' "set revolt_cryptouuid=$cuuid" "set revolt_fsuuid=$fsuuid" "set revolt_rel=$rel" "set revolt_art=$art" \
+    "normal (memdisk)/luks.cfg" >"$work/early.cfg"
+cat >"$work/memdisk/luks.cfg" <<'GRUBCFG'
+# Revolt: the disk passphrase (made by revolt-grub-image)
+set pager=0
+if [ "$revolt_art" = 1 ]; then
+  if loadfont (memdisk)/revolt.pf2; then
+    set gfxmode=auto
+    terminal_output gfxterm
+    background_image -m stretch (memdisk)/background.png
+  fi
+fi
+set color_normal=light-gray/black
+clear
+for i in 1 2 3 4 5 6 7 8 9 10; do echo; done
+set color_normal=white/black
+echo "    R E V O L T"
+set color_normal=light-magenta/black
+echo "    ----------------------------------------"
+set color_normal=light-gray/black
+echo "    This disk is encrypted."
+echo "    Type the passphrase, then press Enter."
+echo "    (nothing is shown while you type)"
+echo
+set color_normal=light-cyan/black
+until cryptomount -u "$revolt_cryptouuid"; do
+  set color_normal=light-red/black
+  echo
+  echo "    Wrong passphrase - try again."
+  echo
+  set color_normal=light-cyan/black
+done
+set color_normal=light-gray/black
+search --no-floppy --fs-uuid --set=root "$revolt_fsuuid"
+set prefix="($root)$revolt_rel"
+export root
+export prefix
+if [ -f "$prefix/grub.cfg" ]; then
+  configfile "$prefix/grub.cfg"
+else
+  set color_normal=light-red/black
+  echo
+  echo "    $prefix/grub.cfg is missing. From the Revolt ISO: revolt rescue, then grub-mkconfig."
+  set color_normal=light-gray/black
+fi
+GRUBCFG
+if [[ ${1:-} == --print ]]; then cat "$work/early.cfg" "$work/memdisk/luks.cfg"; exit 0; fi
+tar -C "$work/memdisk" -cf "$work/memdisk.tar" .
+
+mods=()
+for m in all_video boot btrfs cat chain configfile cpuid cryptodisk echo efifwsetup efinet ext2 fat font \
+         gcry_rijndael gcry_sha1 gcry_sha256 gcry_sha512 gettext gfxmenu gfxterm gfxterm_background gzio halt help \
+         iso9660 jpeg keystatus linux loadenv loopback ls lsefi luks luks2 lvm memdisk minicmd normal ntfs \
+         part_gpt part_msdos password_pbkdf2 pbkdf2 png probe reboot regexp search search_fs_file search_fs_uuid \
+         search_label serial sleep smbios squash4 tar terminal test tpm true video zstd; do
+    [[ -f $GRUBLIB/$m.mod ]] && mods+=("$m")
+done
+
+grub-mkimage -O x86_64-efi -o "$work/grubx64.efi" -c "$work/early.cfg" -m "$work/memdisk.tar" -p "$rel" "${mods[@]}" \
+    || die "grub-mkimage failed - grub-install's image is unchanged"
+
+n=0
+for f in $(targets); do
+    # grub-install's own image, for --restore (not when the file already is one of ours)
+    grep -aq 'revolt_cryptouuid' "$f" || cp -f "$f" "$f.grub-install"
+    cp -f "$work/grubx64.efi" "$f"; n=$((n + 1))
+done
+((n)) || die "no GRUB image of Revolt found in $ESP/EFI (run grub-install first)"
+echo "revolt-grub-image: passphrase screen built into $n image(s) ($(( $(stat -c %s "$work/grubx64.efi") / 1024 )) KiB, ${#mods[@]} modules)"

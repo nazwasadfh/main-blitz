@@ -45,6 +45,7 @@ LUKS=1; LUKS_PW=""     # "Encryption": LUKS2 under the btrfs root (default on; t
 SWAP_MODE=zram         # "Swap": zram (default) | file (swapfile in its own @swap subvolume) | none
 SWAP_GB=""             # swapfile size, GiB (default: RAM size, at most 16)
 FIREWALL=1             # "Firewall": nftables, incoming blocked (default on)
+SECUREBOOT=1           # "Secure Boot": own keys (sbctl) + Microsoft's, GRUB built for it, signed GRUB + kernels (default on)
 DMA=1                  # "DMA protection": IOMMU strict + isolation, FireWire off, Thunderbolt authorization (default on)
 ROOT_DEV=""            # the device btrfs is made on: the root partition, or /dev/mapper/cryptroot
 
@@ -384,7 +385,7 @@ status() { [[ -n $1 ]] && echo "$1" || echo "(not set)"; }
 cfg_gui() {
     if DLG --title "Graphical stuff" --yesno \
 "Install the graphical stack?\n
-  - SDDM (theme: sddm-slice), enabled at boot
+  - SDDM (Revolt's own theme), enabled at boot
   - Hyprland + illogical-impulse (end-4) + end4-pC
   - your hypr config on top of it
   - kitty, dolphin, brave, Hyprland plugins (all from the ISO)\n
@@ -443,8 +444,9 @@ main_menu() {
         case $SWAP_MODE in zram) swap_s="zram (in RAM)" ;; file) swap_s="swapfile ${SWAP_GB:-?} GiB" ;; *) swap_s=none ;; esac
         ((FIREWALL)) && fw_s="On (incoming blocked)" || fw_s=Off
         local dma_s; ((DMA)) && dma_s="On (IOMMU)" || dma_s=Off
+        local sb_s; ((SECUREBOOT)) && sb_s="Own keys + signing" || sb_s=Off
         choice=$(DLG --stdout --title "Revolt" --cancel-label "Abort" --menu \
-            "Configure the installation, then choose >> Install." 25 76 17 \
+            "Configure the installation, then choose >> Install." 26 76 18 \
             1 "Hostname              [$HOSTNAME_V]" \
             2 "Disk configuration    [$disk_s]" \
             3 "Kernels               [${KERNELS[*]}]" \
@@ -458,6 +460,7 @@ main_menu() {
             w "Swap                  [$swap_s]" \
             f "Firewall              [$fw_s]" \
             d "DMA protection        [$dma_s]" \
+            s "Secure Boot           [$sb_s]" \
             n "Network               [$net_s]" \
             u "Update at the end     [$upd_s]" \
             i ">> Install" \
@@ -486,6 +489,15 @@ Also turn on VT-d / AMD-Vi (IOMMU) and \"Kernel DMA Protection\" in the firmware
 Rarely an old device misbehaves with a strict IOMMU - this can be turned off later
 (GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub).\n
 Enable DMA protection?" 22 88; then DMA=1; else DMA=0; fi ;;
+            s) if DLG --title "Secure Boot" --yes-label "On" --no-label "Off" --yesno "Secure Boot with your own keys: the firmware only starts a boot loader and kernels
+signed with them, so nobody can swap GRUB for one that steals the disk passphrase.\n
+- keys created with sbctl (yours + Microsoft's, so graphics cards and Windows still start)
+- GRUB built for Secure Boot, GRUB and the kernels signed; new kernels are signed by a pacman hook
+- if the firmware is in Setup Mode now, the keys are enrolled right away;
+  otherwise later: clear the keys in the firmware, then: sudo revolt secureboot enroll
+- YOU turn Secure Boot on in the firmware afterwards (Revolt also starts with it off)\n
+With Secure Boot on, GRUB shows a plain text menu (no theme).\n
+Prepare Secure Boot?" 22 88; then SECUREBOOT=1; else SECUREBOOT=0; fi ;;
             n) nmtui; net_check ;;
             u) if ((!NET)); then msgbox "Offline: the packages from the ISO are installed.\nUpdate later with: revolt update"
                elif DLG --title "Update at the end" --defaultno --yesno "Update to the newest packages at the end of the installation?\n
@@ -537,6 +549,7 @@ validate() {
     summary+="\nSwap:     $(case $SWAP_MODE in zram) echo zram ;; file) echo "swapfile ${SWAP_GB} GiB" ;; *) echo none ;; esac)"
     summary+="\nFirewall: $( ((FIREWALL)) && echo 'on (incoming blocked)' || echo off)"
     summary+="\nDMA:      $( ((DMA)) && echo 'protected (IOMMU strict, FireWire off, Thunderbolt authorization)' || echo 'not protected')"
+    summary+="\nSecureBt: $( ((SECUREBOOT)) && echo 'own keys, signed GRUB + kernels (turn it on in the firmware)' || echo 'not prepared')"
     local nx k p net_list=(); nx=$(extra_pkgs | sort -u | grep -c .) || true
     ((nx)) && summary+="\nExtra:    $nx packages ($(extra_summary))"
     for k in "${KERNELS[@]}"; do iso_all "$k" "$k-headers" || net_list+=("$k"); done
@@ -938,7 +951,7 @@ EOF
         *)    info "swap: none" ;;
     esac
     # the installer's choices, read by `revolt doctor`
-    printf 'SWAP_MODE=%s\nFIREWALL=%s\nLUKS=%s\nDMA=%s\n' "$SWAP_MODE" "$FIREWALL" "$LUKS" "$DMA" | install -Dm644 /dev/stdin "$MNT/etc/revolt-os/install.conf"
+    printf 'SWAP_MODE=%s\nFIREWALL=%s\nLUKS=%s\nDMA=%s\nSECUREBOOT=%s\n' "$SWAP_MODE" "$FIREWALL" "$LUKS" "$DMA" "$SECUREBOOT" | install -Dm644 /dev/stdin "$MNT/etc/revolt-os/install.conf"
 
     # QUIC (cloudflared's default transport, HTTP/3 in browsers) wants bigger UDP buffers than the kernel default;
     # without them cloudflared logs "failed to sufficiently increase receive buffer size" (quic-go's recommended values)
@@ -970,6 +983,29 @@ EOF
             warn "firewall packages could not be installed - no firewall"
         fi
     fi
+
+    # security alerts: revolt-guard (root service) + its pacman hooks; the baseline is taken at the very end
+    msg "Security alerts (revolt guard)"
+    install -Dm755 "$SHARE/revolt-guard" "$MNT/usr/local/bin/revolt-guard"
+    install -Dm644 "$SHARE/revolt-guard.dinit" "$MNT/etc/dinit.d/revolt-guard"
+    install -Dm644 -t "$MNT/etc/pacman.d/hooks" "$SHARE/00-revolt-guard-pre.hook" "$SHARE/zzz-revolt-guard-post.hook"
+    install -Dm644 -t "$MNT/usr/share/revolt-os" "$SHARE/revolt-guard" "$SHARE/revolt-guard.dinit" \
+        "$SHARE/00-revolt-guard-pre.hook" "$SHARE/zzz-revolt-guard-post.hook" "$SHARE/zz-revolt-secureboot.hook" "$SHARE/05_revolt_secureboot"
+    [[ -f $MNT/etc/revolt-os/guard.conf ]] || install -Dm644 /dev/stdin "$MNT/etc/revolt-os/guard.conf" <<'GUARDCONF'
+# revolt guard (security alerts): 1 = watch, 0 = do not. Restart after changes: sudo dinitctl restart revolt-guard
+WATCH_AUTH=1        # wrong passwords, locked accounts, logins from the network
+WATCH_NET=1         # new listening ports, port scans / repeated attempts (firewall log)
+WATCH_USB=1         # new USB devices (keyboards flagged)
+WATCH_MODULES=1     # kernel modules loaded later on
+WATCH_FILES=1       # /boot, accounts, sudo, PAM, SSH, cron, services, SUID programs
+WATCH_SECUREBOOT=1  # Secure Boot turned off / changed
+FILES_INTERVAL=1800 # seconds between file checks
+SCAN_PORTS=10       # distinct ports from one address within SCAN_WINDOW s = port scan
+SCAN_REPEAT=30      # attempts at one port within SCAN_WINDOW s = repeated attempts
+SCAN_WINDOW=60
+LISTEN_IGNORE=""    # ports not reported as new listeners, e.g. "631 8080"
+GUARDCONF
+    enable_svc revolt-guard
 }
 
 # chaotic-aur + blackarch (+ paru). Offline: keyrings and mirrorlists are packages in the ISO's repo, verified with the
@@ -1195,20 +1231,15 @@ phase_gui() { # only runs when GUI=1; with GUI=0 the install is unchanged
     # sddm system user (in case the sysusers hook did not run in the chroot)
     ach id sddm >/dev/null 2>&1 || ach useradd -r -M -d /var/lib/sddm -s /usr/bin/nologin -G video sddm 2>/dev/null || true
 
-    # sddm-slice theme (bundled into the ISO at build time, no download)
-    if [[ -d $SHARE/sddm-theme/sddm-slice ]]; then
+    # Revolt's own SDDM theme (src/data/sddm-theme-revolt: minimal, in the style of Revolt's GRUB; Qt 6 greeter)
+    if [[ -f $SHARE/sddm-theme/revolt/Main.qml ]]; then
         mkdir -p "$MNT/usr/share/sddm/themes"
-        rm -rf "$MNT/usr/share/sddm/themes/sddm-slice"
-        cp -r "$SHARE/sddm-theme/sddm-slice" "$MNT/usr/share/sddm/themes/sddm-slice"
-        local md="$MNT/usr/share/sddm/themes/sddm-slice/metadata.desktop"
-        if [[ -f $md ]]; then   # force the Qt6 greeter (avoids "Library import requires a version")
-            if grep -q '^QtVersion=' "$md"; then sed -i 's/^QtVersion=.*/QtVersion=6/' "$md"
-            else sed -i -e '$a\' "$md"; echo 'QtVersion=6' >>"$md"; fi
-        fi
-        printf '[Theme]\nCurrent=sddm-slice\n' >"$MNT/etc/sddm.conf"
-        info "sddm theme: sddm-slice"
+        rm -rf "$MNT/usr/share/sddm/themes/revolt" "$MNT/usr/share/sddm/themes/sddm-slice"
+        cp -r "$SHARE/sddm-theme/revolt" "$MNT/usr/share/sddm/themes/revolt"
+        printf '[Theme]\nCurrent=revolt\n' >"$MNT/etc/sddm.conf"
+        info "sddm theme: revolt"
     else
-        warn "sddm-slice theme is missing from this ISO - sddm will use its default theme"
+        warn "the Revolt SDDM theme is missing from this ISO - sddm will use its default theme"
     fi
     enable_svc sddm
 
@@ -1589,15 +1620,67 @@ phase_boot() {
     ((LUKS)) && chmod 600 "$MNT"/boot/initramfs-*.img 2>/dev/null   # they contain the key file
     # let the user tidy up the firmware boot entries BEFORE grub-install registers the new one
     efi_cleanup
-    ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Revolt --recheck \
+    local -a sbargs=()
+    if ((SECUREBOOT)); then
+        local mods; mods=$(ba_sb_grub_modules "$MNT/usr/lib/grub/x86_64-efi")
+        if [[ -n $mods ]] && [[ -x $MNT/usr/bin/sbctl ]]; then
+            sbargs=(--modules="$mods" --disable-shim-lock)
+            install -Dm755 "$SHARE/05_revolt_secureboot" "$MNT/etc/grub.d/05_revolt_secureboot"
+        else
+            warn "Secure Boot: sbctl or GRUB's modules are missing - not prepared (later: sudo revolt secureboot setup)"
+            SECUREBOOT=0
+        fi
+    fi
+    ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Revolt --recheck "${sbargs[@]}" \
         || { warn "NVRAM entry failed, installing to the removable path"; \
-             ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck || die "grub-install failed"; }
+             ach grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck "${sbargs[@]}" || die "grub-install failed"; }
+    # the disk-passphrase screen before GRUB's menu (only when /boot is inside LUKS); grub-install's plain prompt
+    # stays if this fails
+    if ((LUKS)) && [[ -d $SHARE/luks-screen ]]; then
+        install -Dm755 "$SHARE/revolt-grub-image" "$MNT/usr/local/bin/revolt-grub-image"
+        mkdir -p "$MNT/usr/share/revolt-os"; rm -rf "$MNT/usr/share/revolt-os/luks-screen"
+        cp -r "$SHARE/luks-screen" "$MNT/usr/share/revolt-os/luks-screen"
+        if ach /usr/local/bin/revolt-grub-image; then info "disk passphrase screen: Revolt"
+        else warn "the Revolt disk passphrase screen could not be built - GRUB's plain prompt is used"; fi
+    fi
+    ((SECUREBOOT)) && secureboot_setup
 
     msg "Creating baseline snapshot"
     ach snapper --no-dbus -c root create -t single -u important=yes -d "Revolt fresh install" \
         || warn "could not create the baseline snapshot"
 
     ach grub-mkconfig -o /boot/grub/grub.cfg || die "grub-mkconfig failed"
+}
+
+# Secure Boot: keys, signatures, enrolment (only if the firmware is in Setup Mode now). Never fatal: Revolt starts with
+# Secure Boot off as before; `revolt secureboot` finishes or repeats any step later.
+secureboot_setup() {
+    msg "Secure Boot (own keys)"
+    local f n=0 sbc=$MNT/etc/revolt-os/secureboot.conf
+    mkdir -p "${sbc%/*}"; printf 'SB_GRUB=1\nSB_ENROLLED=0\n' >"$sbc"
+    ach sbctl create-keys >/dev/null 2>&1 || { warn "Secure Boot: sbctl create-keys failed (later: sudo revolt secureboot setup)"; return 0; }
+    for f in "$MNT"/boot/efi/EFI/Revolt/grubx64.efi "$MNT"/boot/efi/EFI/BOOT/BOOTX64.EFI "$MNT"/boot/vmlinuz-*; do
+        [[ -f $f ]] || continue
+        [[ $f == */EFI/BOOT/* ]] && ! grep -aq 'grub rescue>' "$f" && continue
+        if ach sbctl sign -s "${f#"$MNT"}" >/dev/null 2>&1; then n=$((n + 1)); else warn "Secure Boot: could not sign ${f#"$MNT"}"; fi
+    done
+    info "signed: $n file(s) (GRUB + kernels)"
+    install -Dm644 "$SHARE/zz-revolt-secureboot.hook" "$MNT/etc/pacman.d/hooks/zz-revolt-secureboot.hook"
+    local setup=""
+    f=$(compgen -G "/sys/firmware/efi/efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c" | head -1)
+    [[ -r $f ]] && setup=$(od -An -tu1 -j4 -N1 "$f" | tr -d ' ')
+    if [[ $setup == 1 ]]; then
+        if ach sbctl enroll-keys -m >/dev/null 2>&1; then
+            sed -i 's/^SB_ENROLLED=.*/SB_ENROLLED=1/' "$sbc"
+            ok "keys enrolled (yours + Microsoft's) - turn Secure Boot ON in the firmware after the first boot"
+        else
+            warn "Secure Boot: enrolling the keys failed (later: sudo revolt secureboot enroll)"
+        fi
+    else
+        info "the firmware is not in Setup Mode: to finish, clear the Secure Boot keys in the firmware, boot Revolt,"
+        info "run: sudo revolt secureboot enroll - then turn Secure Boot on in the firmware"
+    fi
+    return 0
 }
 
 do_install() {
@@ -1617,6 +1700,8 @@ do_install() {
         [[ $fn == phase_boot ]] && tpac_done   # the ISO's repo is not needed (nor wanted) in the new system any more
         "$fn"
     done
+    # revolt guard: what the installation made is the baseline of the watched files
+    [[ -x $MNT/usr/local/bin/revolt-guard ]] && { ach /usr/local/bin/revolt-guard baseline installation >/dev/null 2>&1 || warn "revolt guard: no baseline yet (it makes one at the first start)"; }
     sync
     cp "$LOG" "$MNT/var/log/revolt-install.log" 2>/dev/null || true
     echo

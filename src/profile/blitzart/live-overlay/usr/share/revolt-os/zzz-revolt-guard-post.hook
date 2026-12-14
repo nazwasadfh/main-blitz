@@ -1,0 +1,12 @@
+# Revolt: pacman's own changes (kernels, initramfs, /etc files, signatures) become the new baseline of revolt-guard
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = *
+
+[Action]
+Description = Updating the baseline of the watched files (revolt-guard)...
+When = PostTransaction
+Exec = /bin/sh -c '[ -x /usr/local/bin/revolt-guard ] && /usr/local/bin/revolt-guard baseline pacman; exit 0'

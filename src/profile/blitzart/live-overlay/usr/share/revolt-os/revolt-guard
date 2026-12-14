@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+# revolt-guard - watches the system for suspicious events and writes them to /var/log/revolt-guard.log
+# (one JSON object per line). The desktop shows them as notifications (`revolt guard notify`, started at login)
+# and in ReVolt options; `revolt guard` reads them. Runs as root, as the dinit service revolt-guard.
+#
+#   revolt-guard daemon        the watchers (dinit runs this)
+#   revolt-guard check         compare the watched files with the baseline now (alerts on changes)
+#   revolt-guard baseline      accept the current state of the watched files as the baseline
+#   revolt-guard emit SEV CAT TITLE [BODY]    write an event (SEV: info, warn, crit, log = log only)
+#
+# What it watches:
+#   auth     wrong passwords (pam_faillock's records in /run/faillock: sudo, su, login, ssh, the lock screen),
+#            accounts locked by faillock, logins from the network (who --ips)
+#   network  new ports listening on a non-loopback address (ss), port scans and repeated connection attempts
+#            (the firewall's "revolt-drop" log lines in the kernel log)
+#   devices  new USB devices (a new keyboard is flagged: BadUSB), kernel modules loaded later on,
+#            Secure Boot turned off or changed since the last boot
+#   files    /boot (EFI binaries, kernels, initramfs, grub.cfg), accounts and sudo, PAM, SSH, cron, enabled
+#            services, ld.so.preload, the firewall, SUID programs - compared with a baseline every 30 minutes,
+#            at start and before every pacman transaction; pacman's own changes become the new baseline after it.
+# Settings: /etc/revolt-os/guard.conf
+set -uo pipefail
+export LC_ALL=C
+
+readonly LOG=/var/log/revolt-guard.log
+readonly LIB=/var/lib/revolt-guard
+readonly RUN=/run/revolt-guard
+readonly CONF=/etc/revolt-os/guard.conf
+
+# defaults (guard.conf may change them)
+WATCH_AUTH=1; WATCH_NET=1; WATCH_USB=1; WATCH_MODULES=1; WATCH_FILES=1; WATCH_SECUREBOOT=1
+FILES_INTERVAL=1800          # seconds between file checks
+SCAN_PORTS=10                # distinct ports from one address within SCAN_WINDOW seconds = a port scan
+SCAN_REPEAT=30               # attempts at one port from one address within SCAN_WINDOW = repeated attempts
+SCAN_WINDOW=60
+LISTEN_IGNORE=""             # ports not to report as new listeners, e.g. "631 5353"
+# shellcheck source=/dev/null
+[[ -r $CONF ]] && . "$CONF"
+
+json_s() { # string -> JSON string
+    local s=$1
+    s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/ }; s=${s//$'\r'/}
+    printf '"%s"' "$s"
+}
+
+emit() { # sev cat title [body]
+    local sev=$1 cat=$2 title=$3 body=${4:-} now line
+    now=$(date +%s)
+    line=$(printf '{"time":"%s","epoch":%s,"sev":"%s","cat":"%s","title":%s,"body":%s}' \
+        "$(date -d "@$now" '+%F %T')" "$now" "$sev" "$cat" "$(json_s "$title")" "$(json_s "$body")")
+    (
+        flock 9
+        if [[ -f $LOG ]] && (($(stat -c %s "$LOG") > 2097152)); then mv -f "$LOG" "$LOG.1"; fi
+        [[ -f $LOG ]] || { install -m640 -g wheel /dev/null "$LOG" 2>/dev/null || install -m640 /dev/null "$LOG"; }
+        printf '%s\n' "$line" >>"$LOG"
+    ) 9>>"$RUN/emit.lock"
+}
+
+# ------------------------------------------------------------------ auth
+remote_logins() { # "user tty ip" of sessions from the network (not local displays, not loopback)
+    local u tty ip
+    who --ips 2>/dev/null | awk '{ print $1, $2, $NF }' | while read -r u tty ip; do
+        ip=${ip#(}; ip=${ip%)}
+        [[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || $ip =~ ^[0-9a-fA-F]*:[0-9a-fA-F]*:[0-9a-fA-F:]*$ ]] || continue
+        [[ $ip == 127.* || $ip == ::1 ]] && continue
+        echo "$u $tty $ip"
+    done
+}
+watch_auth() {
+    local -A size=() seen=()
+    local f u n rec ip line key deny
+    deny=$(sed -n 's/^[[:space:]]*deny[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' /etc/security/faillock.conf 2>/dev/null | tail -1)
+    deny=${deny:-3}
+    for f in /run/faillock/*; do [[ -f $f ]] && size[$f]=$(stat -c %s "$f"); done
+    while read -r line; do seen[$line]=1; done < <(remote_logins)
+    while sleep 3; do
+        for f in /run/faillock/*; do
+            [[ -f $f ]] || continue
+            n=$(stat -c %s "$f")
+            if [[ $n != "${size[$f]:-0}" ]]; then
+                if ((n > ${size[$f]:-0})); then
+                    u=${f##*/}
+                    rec=$(faillock --user "$u" 2>/dev/null | awk 'NF >= 4 && $1 ~ /^[0-9]+-[0-9]+-[0-9]+$/ { last = $0; if ($NF == "V") c++ } END { print c + 0 "|" last }')
+                    local cnt=${rec%%|*} last=${rec#*|} src
+                    src=$(awk '{ print $4 }' <<<"$last")
+                    if ((deny > 0 && cnt >= deny)); then
+                        emit crit auth "Account $u locked after $cnt wrong passwords" \
+                            "Last attempt from ${src:-?}. faillock unlocks it after a while; now: sudo faillock --user $u --reset"
+                    else
+                        emit warn auth "Wrong password for $u" "From ${src:-?} (sudo, su, login, ssh or the lock screen). Failed attempts: $cnt"
+                    fi
+                fi
+                size[$f]=$n
+            fi
+        done
+        if ((SECONDS % 15 < 3)); then
+            while read -r u key ip; do
+                [[ -n ${seen["$u $key $ip"]:-} ]] && continue
+                seen["$u $key $ip"]=1
+                emit warn auth "Login from the network: $u" "From $ip ($key)"
+            done < <(remote_logins)
+        fi
+    done
+}
+
+# ------------------------------------------------------------------ network
+fw_open() { # proto port -> 0 when the firewall lets it in (revolt fw's sets)
+    local set=open_$1
+    nft list set inet revolt "$set" 2>/dev/null | grep -qE "(^|[ {,])$2([ ,}-]|$)"
+}
+listeners() { # "proto addr:port process" of everything listening on a non-loopback address
+    ss -Hlntup 2>/dev/null | awk '{
+        proto = $1; local = $5; proc = $7
+        if (local ~ /^127\./ || local ~ /^\[::1\]/ || local ~ /%lo:/) next
+        match(proc, /"[^"]+"/); p = (RSTART ? substr(proc, RSTART + 1, RLENGTH - 2) : "?")
+        print proto, local, p }' | sort -u
+}
+watch_listen() {
+    local -A known=()
+    local l proto addr proc port
+    while read -r l; do known[$l]=1; done < <(listeners)
+    while sleep 20; do
+        while read -r l; do
+            [[ -n ${known[$l]:-} ]] && continue
+            known[$l]=1
+            read -r proto addr proc <<<"$l"; port=${addr##*:}
+            [[ " $LISTEN_IGNORE " == *" $port "* ]] && continue
+            if fw_open "$proto" "$port"; then
+                emit crit net "New open port: $port/$proto ($proc)" "$proc listens on $addr and the firewall lets it in"
+            else
+                emit info net "New listening port: $port/$proto ($proc)" "$proc listens on $addr - blocked by the firewall"
+            fi
+        done < <(listeners)
+    done
+}
+# the firewall logs refused connection attempts with the prefix "revolt-drop" (rate-limited) into the kernel log
+watch_scans() {
+    local up
+    up=$(awk '{ printf "%d", $1 * 1000000 }' /proc/uptime)
+    while true; do
+        gawk -v start="$up" -v ports="$SCAN_PORTS" -v rep="$SCAN_REPEAT" -v win="$SCAN_WINDOW" -F';' '
+            {
+                split($1, h, ","); if (h[3] + 0 < start) next
+                if ($2 !~ /revolt-drop/) next
+                src = ""; dpt = ""; proto = ""
+                n = split($2, f, " ")
+                for (i = 1; i <= n; i++) {
+                    if (f[i] ~ /^SRC=/) src = substr(f[i], 5)
+                    else if (f[i] ~ /^DPT=/) dpt = substr(f[i], 5)
+                    else if (f[i] ~ /^PROTO=/) proto = tolower(substr(f[i], 7))
+                }
+                if (src == "" || dpt == "") next
+                now = systime()
+                if (++lines % 5000 == 0) { delete pset; delete np; delete phits }   # keep the memory bounded
+                w = int(now / win)
+                sw = src SUBSEP w; key = sw SUBSEP dpt
+                if (!(key in pset)) { pset[key] = 1; np[sw]++ }
+                phits[key]++
+                if (np[sw] >= ports && now - told[src] > 600) {
+                    told[src] = now
+                    printf "crit\tPort scan from %s\t%d ports tried within %d s, all blocked by the firewall\n", src, np[sw], win
+                    fflush()
+                } else if (phits[key] >= rep && now - toldp[src SUBSEP dpt] > 600) {
+                    toldp[src SUBSEP dpt] = now
+                    printf "warn\tRepeated connection attempts from %s\t%d attempts at port %s/%s within %d s, blocked by the firewall\n", src, phits[key], dpt, proto, win
+                    fflush()
+                }
+            }' </dev/kmsg 2>/dev/null |
+            while IFS=$'\t' read -r sev title body; do emit "$sev" net "$title" "$body"; done
+        sleep 5
+        up=$(awk '{ printf "%d", $1 * 1000000 }' /proc/uptime)
+    done
+}
+
+# ------------------------------------------------------------------ devices
+watch_usb() {
+    local line act="" dtype="" vendor="" model="" serial="" ifs="" vid="" pid=""
+    udevadm monitor --udev --subsystem-match=usb --property 2>/dev/null | while IFS= read -r line; do
+        case $line in
+            ACTION=*) act=${line#ACTION=} ;;
+            DEVTYPE=*) dtype=${line#DEVTYPE=} ;;
+            ID_VENDOR_FROM_DATABASE=*) vendor=${line#*=} ;;
+            ID_VENDOR=*) [[ -z $vendor ]] && vendor=${line#*=} ;;
+            ID_MODEL_FROM_DATABASE=*) model=${line#*=} ;;
+            ID_MODEL=*) [[ -z $model ]] && model=${line#*=} ;;
+            ID_SERIAL_SHORT=*) serial=${line#*=} ;;
+            ID_USB_INTERFACES=*) ifs=${line#*=} ;;
+            ID_VENDOR_ID=*) vid=${line#*=} ;;
+            ID_MODEL_ID=*) pid=${line#*=} ;;
+            "")
+                if [[ $act == add && $dtype == usb_device ]]; then
+                    date +%s >"$RUN/hotplug"
+                    local what="${vendor:-?} ${model:-?}" ids="$vid:$pid${serial:+, serial $serial}"
+                    what=${what//_/ }
+                    if [[ $ifs == *:0301* ]]; then
+                        emit warn usb "New USB keyboard: $what" "$ids. A keyboard you did not plug in can type commands (BadUSB)."
+                    else
+                        emit info usb "USB device connected: $what" "$ids"
+                    fi
+                fi
+                act=""; dtype=""; vendor=""; model=""; serial=""; ifs=""; vid=""; pid="" ;;
+        esac
+    done
+}
+watch_modules() {
+    local -A known=()
+    local m hp
+    while read -r m _; do known[$m]=1; done </proc/modules
+    sleep 120   # modules loaded while the system comes up are not news
+    while read -r m _; do known[$m]=1; done </proc/modules
+    while sleep 15; do
+        while read -r m _; do
+            [[ -n ${known[$m]:-} ]] && continue
+            known[$m]=1
+            hp=$(cat "$RUN/hotplug" 2>/dev/null || echo 0)
+            if (($(date +%s) - hp < 30)); then emit log module "Kernel module loaded: $m" "after a device was connected"
+            else emit info module "Kernel module loaded: $m" "$(modinfo -F description "$m" 2>/dev/null | head -1)"; fi
+        done </proc/modules
+    done
+}
+efivar_byte() { # name -> last byte of the EFI global variable, empty if it does not exist
+    local f
+    f=$(compgen -G "/sys/firmware/efi/efivars/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c" | head -1)
+    [[ -r $f ]] && od -An -tu1 -j4 -N1 "$f" | tr -d ' '
+}
+sb_state() {
+    [[ -d /sys/firmware/efi ]] || { echo bios; return; }
+    if [[ $(efivar_byte SetupMode) == 1 ]]; then echo setup
+    elif [[ $(efivar_byte SecureBoot) == 1 ]]; then echo on
+    else echo off; fi
+}
+check_secureboot() {
+    local now last enrolled=0
+    now=$(sb_state); last=$(cat "$LIB/secureboot.state" 2>/dev/null)
+    # shellcheck source=/dev/null
+    [[ -r /etc/revolt-os/secureboot.conf ]] && { . /etc/revolt-os/secureboot.conf; enrolled=${SB_ENROLLED:-0}; }
+    if ((enrolled)) && [[ $now != on ]]; then
+        emit crit secureboot "Secure Boot is $([[ $now == setup ]] && echo 'in Setup Mode (keys removed)' || echo off)" \
+            "Your keys were enrolled. If you did not change it in the firmware, someone did. Status: sudo revolt secureboot"
+    elif [[ -n $last && $now != "$last" ]]; then
+        emit warn secureboot "Secure Boot changed: $last -> $now" "since the last boot (sudo revolt secureboot)"
+    fi
+    echo "$now" >"$LIB/secureboot.state"
+}
+
+# ------------------------------------------------------------------ files
+watched_files() {
+    local f
+    shopt -s nullglob
+    for f in /boot/efi/EFI/*/*.efi /boot/efi/EFI/*/*.EFI /boot/vmlinuz-* /boot/initramfs-*.img /boot/*-ucode.img \
+             /boot/grub/grub.cfg /boot/grub/x86_64-efi/*.mod \
+             /etc/passwd /etc/shadow /etc/group /etc/gshadow /etc/sudoers /etc/sudoers.d/* /etc/doas.conf \
+             /etc/pam.d/* /etc/security/faillock.conf /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* \
+             /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys /etc/ld.so.preload /etc/ld.so.conf.d/* \
+             /etc/crontab /etc/cron.d/* /var/spool/cron/* /etc/profile.d/* /etc/environment /etc/hosts \
+             /etc/default/grub /etc/grub.d/* /etc/mkinitcpio.conf /etc/mkinitcpio.d/* /etc/nftables.conf \
+             /etc/modprobe.d/* /etc/sysctl.d/* /etc/polkit-1/rules.d/*; do
+        [[ -f $f ]] && printf '%s\n' "$f"
+    done
+    shopt -u nullglob
+}
+snapshot_state() { # -> lines "kind<TAB>path<TAB>value", sorted
+    {
+        watched_files | while IFS= read -r f; do printf 'file\t%s\t%s\n' "$f" "$(sha256sum <"$f" | cut -c1-64)"; done
+        local l
+        for l in /etc/dinit.d/boot.d/*; do [[ -e $l || -L $l ]] && printf 'service\t%s\t%s\n' "$l" "$(readlink "$l")"; done
+        find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp -o -path /.snapshots -o -path /var/tmp \) -prune \
+            -o -type f -perm /6000 -printf 'suid\t%p\t%m %u\n' 2>/dev/null
+    } | sort
+}
+sev_of() { # path -> severity of a change
+    case $1 in
+        /boot/efi/*|/etc/ld.so.preload|/etc/sudoers*|/root/.ssh/*|/etc/pam.d/*) echo crit ;;
+        *) echo warn ;;
+    esac
+}
+cmd_check() { # [--quiet] - compare with the baseline and report the differences
+    local quiet=0 cur base n=0 kind path a b
+    [[ ${1:-} == --quiet ]] && quiet=1
+    mkdir -p "$LIB" "$RUN"
+    cur=$(mktemp); snapshot_state >"$cur"
+    if [[ ! -s $LIB/baseline ]]; then
+        install -m600 "$cur" "$LIB/baseline"; rm -f "$cur"
+        emit log files "Baseline created" "$(wc -l <"$LIB/baseline") entries"
+        ((quiet)) || echo "baseline created ($(wc -l <"$LIB/baseline") entries)"
+        return 0
+    fi
+    base=$LIB/baseline
+    while IFS=$'\t' read -r kind path a b; do
+        n=$((n + 1))
+        case $kind in
+            changed) case $path in
+                         suid:*) emit warn files "SUID program changed: ${path#suid:}" "mode/owner $a -> $b" ;;
+                         service:*) emit warn files "Service link changed: ${path#service:}" "$a -> $b" ;;
+                         *) emit "$(sev_of "$path")" files "File changed: $path" "outside pacman (or since the last check)" ;;
+                     esac ;;
+            added) case $path in
+                       suid:*) emit crit files "New SUID program: ${path#suid:}" "it runs with its owner's rights ($a)" ;;
+                       service:*) emit warn files "New service enabled at boot: ${path#service:}" "$a" ;;
+                       *) emit "$(sev_of "$path")" files "New file: $path" "" ;;
+                   esac ;;
+            removed) emit warn files "Removed: ${path#*:}" "" ;;
+        esac
+    done < <(gawk -F'\t' '
+        FNR == NR { k = $1 ":" $2; if ($1 == "file") k = $2; old[k] = $3; next }
+        { k = $1 ":" $2; if ($1 == "file") k = $2; new[k] = $3 }
+        END {
+            for (k in new) if (!(k in old)) printf "added\t%s\t%s\t\n", k, new[k]; else if (old[k] != new[k]) printf "changed\t%s\t%s\t%s\n", k, old[k], new[k]
+            for (k in old) if (!(k in new)) printf "removed\t%s\t%s\t\n", k, old[k]
+        }' "$base" "$cur" | sort)
+    ((n)) && install -m600 "$cur" "$LIB/baseline"   # report each change once
+    rm -f "$cur"
+    ((quiet)) || echo "checked: $n change(s)"
+    return 0
+}
+cmd_baseline() { # [reason]
+    mkdir -p "$LIB" "$RUN"
+    local t; t=$(mktemp); snapshot_state >"$t"; install -m600 "$t" "$LIB/baseline"; rm -f "$t"
+    emit log files "Baseline updated${1:+ ($1)}" "$(wc -l <"$LIB/baseline") entries"
+}
+watch_files() {
+    sleep 60
+    while true; do
+        cmd_check --quiet
+        sleep "$FILES_INTERVAL"
+    done
+}
+
+daemon() {
+    mkdir -p "$LIB" "$RUN"; chmod 700 "$LIB"
+    emit log guard "revolt-guard started" "secure boot: $(sb_state)"
+    trap 'kill 0 2>/dev/null; exit 0' TERM INT
+    ((WATCH_SECUREBOOT)) && check_secureboot
+    ((WATCH_AUTH)) && watch_auth &
+    ((WATCH_NET)) && { watch_listen & watch_scans & }
+    ((WATCH_USB)) && watch_usb &
+    ((WATCH_MODULES)) && watch_modules &
+    ((WATCH_FILES)) && watch_files &
+    wait
+}
+
+((EUID == 0)) || { echo "revolt-guard: run it as root" >&2; exit 1; }
+mkdir -p "$RUN"
+case ${1:-} in
+    daemon)   daemon ;;
+    check)    shift; cmd_check "$@" ;;
+    baseline) shift; cmd_baseline "$@" ;;
+    emit)     shift; (($# >= 3)) || { echo "usage: revolt-guard emit SEV CAT TITLE [BODY]" >&2; exit 2; }; emit "$@" ;;
+    sb-state) sb_state ;;
+    *)        sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

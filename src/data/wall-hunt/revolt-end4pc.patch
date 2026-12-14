@@ -559,6 +559,146 @@ index 0000000..f7aed5d
 +        }
 +    }
 +}
+diff --git a/modules/ii/settings/DashboardRevoltSecurityCard.qml b/modules/ii/settings/DashboardRevoltSecurityCard.qml
+new file mode 100644
+index 0000000..5de1383
+--- /dev/null
++++ b/modules/ii/settings/DashboardRevoltSecurityCard.qml
+@@ -0,0 +1,134 @@
++import QtQuick
++import QtQuick.Layouts
++import qs.services
++import qs.modules.common
++import qs.modules.common.widgets
++
++// Revolt patch: security - revolt guard's last alerts (wrong passwords, port scans, USB, changed system files)
++// and the Secure Boot state; the details and the root actions open in a terminal
++DashboardCard {
++    id: root
++
++    readonly property var guard: RevoltSystem.status?.guard ?? ({})
++    readonly property var sb: RevoltSystem.status?.secureboot ?? ({})
++    readonly property var recent: (guard.recent ?? []).slice().reverse()
++    readonly property string sbText: sb.state === "on" ? Translation.tr("Secure Boot on")
++        : sb.state === "setup" ? Translation.tr("Secure Boot off (Setup Mode)")
++        : sb.state === "bios" ? Translation.tr("No Secure Boot (BIOS)")
++        : sb.enrolled ? Translation.tr("Secure Boot OFF - keys enrolled!") : Translation.tr("Secure Boot off")
++    readonly property bool sbBad: sb.state !== "on" && sb.state !== "bios"
++
++    tint: Appearance.colors.colLayer1
++
++    ColumnLayout {
++        anchors.fill: parent
++        anchors.margins: 16
++        spacing: 8
++
++        RowLayout {
++            Layout.fillWidth: true
++            spacing: 12
++
++            MaterialShapeWrappedMaterialSymbol {
++                shape: MaterialShape.Shape.Clover4Leaf
++                text: root.guard.running ? "shield_lock" : "remove_moderator"
++                iconSize: 24
++                fill: 1
++                padding: 10
++                color: Appearance.colors.colPrimary
++                colSymbol: Appearance.colors.colOnPrimary
++            }
++
++            ColumnLayout {
++                Layout.fillWidth: true
++                spacing: 0
++                StyledText {
++                    text: Translation.tr("Security")
++                    font.pixelSize: Appearance.font.pixelSize.larger
++                    font.weight: Font.DemiBold
++                    color: Appearance.colors.colOnLayer1
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: (!root.guard.installed ? Translation.tr("revolt guard is not installed")
++                        : root.guard.running ? Translation.tr("Watching: logins, network, USB, system files")
++                        : Translation.tr("revolt guard is not running")) + "  ·  " + root.sbText
++                    elide: Text.ElideRight
++                    font.pixelSize: Appearance.font.pixelSize.smaller
++                    color: root.sbBad && root.sb.enrolled ? Appearance.m3colors.m3error : Appearance.colors.colSubtext
++                }
++            }
++        }
++
++        // the last alerts, newest first
++        ColumnLayout {
++            Layout.fillWidth: true
++            Layout.fillHeight: true
++            spacing: 3
++            clip: true
++
++            StyledText {
++                visible: root.recent.length === 0
++                text: root.guard.readable === false && root.guard.installed ? Translation.tr("Alerts are readable for the wheel group only")
++                    : Translation.tr("No alerts")
++                font.pixelSize: Appearance.font.pixelSize.smaller
++                color: Appearance.colors.colSubtext
++            }
++
++            Repeater {
++                model: root.recent.slice(0, 4)
++                delegate: RowLayout {
++                    required property var modelData
++                    Layout.fillWidth: true
++                    spacing: 6
++                    MaterialSymbol {
++                        text: modelData.sev === "crit" ? "gpp_bad" : modelData.sev === "warn" ? "warning" : "info"
++                        iconSize: 16
++                        color: modelData.sev === "crit" ? Appearance.m3colors.m3error : Appearance.colors.colSubtext
++                    }
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: modelData.title
++                        elide: Text.ElideRight
++                        font.pixelSize: Appearance.font.pixelSize.smaller
++                        color: Appearance.colors.colOnLayer1
++                    }
++                    StyledText {
++                        text: (modelData.time ?? "").slice(5, 16)
++                        font.pixelSize: Appearance.font.pixelSize.smaller
++                        color: Appearance.colors.colSubtext
++                    }
++                }
++            }
++        }
++
++        Flow {
++            Layout.fillWidth: true
++            spacing: 8
++            DashboardRevoltButton {
++                iconName: "list_alt"
++                label: Translation.tr("All alerts")
++                run: () => RevoltSystem.terminal("Revolt guard", "revolt guard log 100 | less -R")
++            }
++            DashboardRevoltButton {
++                iconName: "plagiarism"
++                label: Translation.tr("Check files now")
++                enabled: root.guard.installed ?? false
++                run: () => RevoltSystem.terminal("Revolt guard", "sudo revolt guard check")
++            }
++            DashboardRevoltButton {
++                visible: !(root.guard.running ?? false) || !(root.guard.scan ?? true)
++                iconName: "build"
++                label: Translation.tr("Set up")
++                run: () => RevoltSystem.terminal("Revolt guard", "sudo revolt guard setup")
++            }
++            DashboardRevoltButton {
++                visible: root.sbBad
++                primary: root.sb.enrolled ?? false
++                iconName: "verified_user"
++                label: Translation.tr("Secure Boot")
++                run: () => RevoltSystem.terminal("Revolt Secure Boot", "revolt secureboot; echo; revolt secureboot help")
++            }
++        }
++    }
++}
 diff --git a/modules/ii/settings/DashboardRevoltStatCard.qml b/modules/ii/settings/DashboardRevoltStatCard.qml
 new file mode 100644
 index 0000000..9bfef2e
@@ -1129,7 +1269,7 @@ index f3c3462..0c42a62 100644
      }
  }
 diff --git a/modules/ii/settings/DashboardSettingsCatalog.qml b/modules/ii/settings/DashboardSettingsCatalog.qml
-index 7a7e1aa..91fa539 100644
+index 7a7e1aa..39b4494 100644
 --- a/modules/ii/settings/DashboardSettingsCatalog.qml
 +++ b/modules/ii/settings/DashboardSettingsCatalog.qml
 @@ -110,6 +110,15 @@ QtObject {
@@ -1148,7 +1288,7 @@ index 7a7e1aa..91fa539 100644
          "bar:Claude Code": { type: "switch", get: () => Config.options.bar.aiUsage.claudeEnabled, set: v => { Config.options.bar.aiUsage.claudeEnabled = v; } },
          "bar:Codex": { type: "switch", get: () => Config.options.bar.aiUsage.codexEnabled, set: v => { Config.options.bar.aiUsage.codexEnabled = v; } },
          "bar:Bar style": { type: "select", get: () => Config.options.bar.cornerStyle, set: v => { Config.options.bar.cornerStyle = v; }, options: [{ displayName: Translation.tr("Hug"), icon: "line_curve", value: 0 }, { displayName: Translation.tr("Split Hug"), icon: "splitscreen", value: 6 }, { displayName: Translation.tr("Float"), icon: "view_day", value: 1 }, { displayName: Translation.tr("Islands"), icon: "crop_3_2", value: 2 }, { displayName: Translation.tr("M3"), icon: "interests", value: 3 }, { displayName: Translation.tr("M3 Hug"), icon: "category", value: 4 }, { displayName: Translation.tr("Panel"), icon: "toolbar", value: 5 }] },
-@@ -224,6 +233,46 @@ QtObject {
+@@ -224,6 +233,47 @@ QtObject {
      })
  
      readonly property var sections: [
@@ -1188,6 +1328,7 @@ index 7a7e1aa..91fa539 100644
 +        {
 +            page: Translation.tr("ReVolt options"), title: Translation.tr("System"), icon: "health_and_safety", ordered: true, cards: [
 +                { type: "rvhealth", key: "revolt:Health", title: Translation.tr("Health check"), kw: "revolt health check doctor fix problems snapper firewall luks zram dma iommu" },
++                { type: "rvsecurity", key: "revolt:Security", title: Translation.tr("Security"), kw: "revolt security guard alerts notifications password failed login port scan usb badusb module secure boot sbctl integrity suid" },
 +                { type: "rvports", key: "revolt:Ports", title: Translation.tr("Firewall ports"), kw: "revolt firewall ports open close tcp udp ssh kde connect localsend syncthing nftables incoming" },
 +                { type: "rvundercover", key: "revolt:Undercover", title: Translation.tr("Undercover"), kw: "revolt undercover disguise windows 10 11 macos hacker console kali" }
 +            ]
@@ -1196,7 +1337,7 @@ index 7a7e1aa..91fa539 100644
              page: Translation.tr("Bar"), title: Translation.tr("AI Usage"), icon: "neurology", requires: "aiUsage", cards: [
                  { type: "toggle", key: "bar:Claude Code", title: Translation.tr("Claude Code"), icon: "terminal", kw: "ai usage provider anthropic enable disable" },
 diff --git a/modules/ii/settings/DashboardSettingsPage.qml b/modules/ii/settings/DashboardSettingsPage.qml
-index 620230e..91d7eaf 100644
+index 620230e..c4b278e 100644
 --- a/modules/ii/settings/DashboardSettingsPage.qml
 +++ b/modules/ii/settings/DashboardSettingsPage.qml
 @@ -32,6 +32,8 @@ Item {
@@ -1230,7 +1371,7 @@ index 620230e..91d7eaf 100644
  
      readonly property var railDimmed: {
          const dim = {};
-@@ -80,7 +87,14 @@ Item {
+@@ -80,7 +87,15 @@ Item {
  
      function baseSpan(type) {
          if (type === "style") return [2, 2];
@@ -1240,13 +1381,14 @@ index 620230e..91d7eaf 100644
 +        if (type === "rvwall") return [2, 2];
 +        if (type === "rvhealth") return [4, 2];
 +        if (type === "rvundercover") return [4, 1];
++        if (type === "rvsecurity") return [4, 2];
 +        if (type === "rvinfo") return [4, 1];
 +        if (type === "rvstat") return [1, 1];
 +        if (type === "rvports") return [4, RevoltSystem.portsRows];
          if (type === "weathermap") return [4, 2];
          if (type === "webapps") return [4, 3];
          if (type === "batterystyle") return [4, 2];
-@@ -102,9 +116,7 @@ Item {
+@@ -102,9 +117,7 @@ Item {
          { id: "hero:glass", type: "toggle", key: "interface:Glassy UI", title: Translation.tr("Glassy UI"), icon: "water_drop", section: Translation.tr("Interface"), kw: "glassy ui liquid glass frosted blur translucent ui panels bar sidebars dock widgets" },
          { id: "hero:collage", type: "toggle", key: "desktop:Collage enable", title: Translation.tr("Multiple wallpapers"), icon: "grid_view", section: Translation.tr("Desktop"), kw: "multiple wallpapers collage tiles" },
          { id: "hero:centered", type: "toggle", key: "desktop:Wallpaper/Centered wallpaper/Enable", title: Translation.tr("Centered wallpaper"), icon: "filter_center_focus", section: Translation.tr("Desktop"), kw: "centered wallpaper" },
@@ -1256,7 +1398,7 @@ index 620230e..91d7eaf 100644
          { id: "hero:barpos", type: "barpos", title: Translation.tr("Bar position"), section: Translation.tr("Bar"), kw: "bar position top bottom left right vertical panel" },
          { id: "hero:tooltips", type: "toggle", w: 2, searchable: true, key: "bar:Tooltips/Enable", title: Translation.tr("Tooltips"), icon: "tooltip", section: Translation.tr("Bar"), kw: "bar tooltips enable hover" },
          { id: "hero:tooltipsClick", type: "toggle", w: 2, searchable: true, key: "bar:Click to show", title: Translation.tr("Click to show"), icon: "ads_click", section: Translation.tr("Bar"), kw: "bar tooltips click to show" },
-@@ -113,8 +125,18 @@ Item {
+@@ -113,8 +126,18 @@ Item {
  
      readonly property var allEntries: {
          const list = [];
@@ -1275,7 +1417,7 @@ index 620230e..91d7eaf 100644
              list.push({ id: "section:" + si, kind: "header", requires: section.requires ?? "", when: section.when ?? "", title: section.title, icon: section.icon, page: section.page ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, count: section.cards.length });
              section.cards.forEach(card => list.push(Object.assign({
                  id: card.key, kind: "card", ordered: section.ordered ?? false, requires: section.requires ?? "", when: card.when ?? section.when ?? "", group: section.page ?? "", section: section.title, sectionIndex: si, kw: card.kw ?? ""
-@@ -283,7 +305,7 @@ Item {
+@@ -283,7 +306,7 @@ Item {
                      items.push({ entry: e, w: 4, h: 1, header: true });
                      const cards = [];
                      i++;
@@ -1284,7 +1426,7 @@ index 620230e..91d7eaf 100644
                          if (isVisibleEntry(allEntries[i])) cards.push(allEntries[i]);
                          i++;
                      }
-@@ -393,7 +415,8 @@ Item {
+@@ -393,7 +416,8 @@ Item {
      }
  
      readonly property var tokens: normalized(query).split(/\s+/).filter(t => t.length > 0)
@@ -1294,7 +1436,7 @@ index 620230e..91d7eaf 100644
      readonly property var layoutMap: layoutResult.map
  
      onTokensChanged: flick.contentY = 0
-@@ -625,6 +648,12 @@ Item {
+@@ -625,6 +649,13 @@ Item {
                              : modelData.type === "webapps" ? webappsComponent
                              : modelData.type === "batterystyle" ? batteryStyleComponent
                              : modelData.type === "widgets" ? widgetsComponent
@@ -1304,10 +1446,11 @@ index 620230e..91d7eaf 100644
 +                            : modelData.type === "rvstat" ? rvStatComponent
 +                            : modelData.type === "rvports" ? rvPortsComponent
 +                            : modelData.type === "rvundercover" ? rvUndercoverComponent
++                            : modelData.type === "rvsecurity" ? rvSecurityComponent
                              : selectComponent
  
                          Component {
-@@ -1012,6 +1041,79 @@ Item {
+@@ -1012,6 +1043,91 @@ Item {
                              }
                          }
  
@@ -1323,6 +1466,18 @@ index 620230e..91d7eaf 100644
 +                                travelY: slot.modelData.travelY
 +                            }
 +                        }
++                        Component {
++                            id: rvSecurityComponent
++                            DashboardRevoltSecurityCard {
++                                anchors.fill: parent
++                                pager: root.pager
++                                staggerMs: root.staggerMs
++                                animIndex: slot.index % 6
++                                travelX: slot.modelData.travelX
++                                travelY: slot.modelData.travelY
++                            }
++                        }
++
 +                        Component {
 +                            id: rvUndercoverComponent
 +                            DashboardRevoltUndercoverCard {

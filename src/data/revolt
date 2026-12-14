@@ -1259,6 +1259,22 @@ health_revolt() {
         if (( H_FIX )); then { dinitctl enable nftables || dinitctl start nftables; } >/dev/null 2>&1 && hres revolt ok "Fixed: nftables started"; fi
     fi
 
+    # security alerts (revolt guard)
+    if [[ ! -x /usr/local/bin/revolt-guard ]]; then hres revolt skip "revolt-guard not installed"
+    elif pgrep -f "/usr/local/bin/revolt-guard daemon" >/dev/null 2>&1; then hres revolt ok "security alerts: revolt-guard running"
+    else
+        hres revolt warn "security alerts: revolt-guard is not running"; hfix "sudo revolt guard setup"
+        if (( H_FIX && EUID == 0 )); then { dinitctl enable revolt-guard || dinitctl start revolt-guard; } >/dev/null 2>&1 && hres revolt ok "Fixed: revolt-guard started"; fi
+    fi
+    # Secure Boot
+    case $(sb_state) in
+        on)    hres revolt ok "Secure Boot on" ;;
+        bios)  hres revolt skip "Secure Boot: legacy BIOS boot" ;;
+        *)     if [[ $(sb_conf_get SB_ENROLLED) == 1 ]]; then hres revolt fail "Secure Boot is off although your keys are enrolled"; hfix "turn Secure Boot on in the firmware (revolt secureboot)"
+               elif [[ $(sed -n 's/^SECUREBOOT=//p' /etc/revolt-os/install.conf 2>/dev/null) == 0 ]]; then hres revolt skip "Secure Boot: not chosen at installation"
+               else hres revolt warn "Secure Boot is off"; hfix "sudo revolt secureboot setup, then turn it on in the firmware"; fi ;;
+    esac
+
     # DMA protection (IOMMU)
     local dma iommu_n p
     dma=$(sed -n 's/^DMA=//p' /etc/revolt-os/install.conf 2>/dev/null)
@@ -1420,6 +1436,7 @@ fw_write() {
     if nft list table inet revolt >/dev/null 2>&1; then
         nft -f "$FW_CONF" || { cat "$bak" >"$FW_CONF"; nft -f "$FW_CONF" 2>/dev/null; rm -f "$bak"; die "loading failed - previous rules restored"; }
         ok "firewall updated"
+        [[ -x /usr/local/bin/revolt-guard ]] && /usr/local/bin/revolt-guard baseline "revolt fw" >/dev/null 2>&1
     else
         warn "the firewall is not running - saved, active when nftables starts (sudo dinitctl start nftables)"
     fi
@@ -1894,6 +1911,12 @@ cmd_ui_status() {
     printf '"firewall":{"installed":%s,"tcp":%s,"udp":%s,"ports":[%s]},' "$([[ -r /etc/nftables.conf ]] && echo true || echo false)" \
         "$(json_s "${tcp//,/}")" "$(json_s "${udp//,/}")" "${ports%,}"
     printf '"undercover":{"installed":%s},' "$(have undercover && echo true || echo false)"
+    printf '"secureboot":{"state":"%s","enrolled":%s,"grub":%s},' "$(sb_state)" \
+        "$([[ $(sb_conf_get SB_ENROLLED) == 1 ]] && echo true || echo false)" "$([[ $(sb_conf_get SB_GRUB) == 1 ]] && echo true || echo false)"
+    printf '"guard":{"installed":%s,"running":%s,"readable":%s,"scan":%s,"recent":%s},' \
+        "$([[ -x $GUARD_BIN ]] && echo true || echo false)" "$(guard_running && echo true || echo false)" \
+        "$([[ -r $GUARD_LOG ]] && echo true || echo false)" "$(grep -qs revolt-drop /etc/nftables.conf && echo true || echo false)" \
+        "$(guard_lines 6 | jq -s -c . 2>/dev/null || echo '[]')"
     printf '"plugins_pending":%s,' "$([[ -f $HOME/.local/state/revolt/hyprpm.pending ]] && echo true || echo false)"
     # tiles: last full update (pacman's log), last snapshot (snapper; wheel may list), kernel, packages, uptime
     local upd snap up
@@ -2137,6 +2160,8 @@ cmd_login() {
     local st=$HOME/.local/state/revolt t
     ((EUID)) || return 0
     [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] || return 0
+    # security alerts as notifications (one per session; it checks for itself)
+    [[ -r $GUARD_LOG || -x $GUARD_BIN ]] && have notify-send && setsid -f "$0" guard notify </dev/null >/dev/null 2>&1
     if [[ -f $st/hyprpm.pending && ! -f ${XDG_RUNTIME_DIR:-/tmp}/revolt-hyprpm.running ]]; then
         sleep 4   # let the shell come up first
         for t in kitty foot alacritty; do
@@ -2368,6 +2393,272 @@ cmd_palette() {
                         if [[ -t 0 ]]; then "${EDITOR:-nano}" "$PAL_USER"; else xdg-open "$PAL_USER" >/dev/null 2>&1 & fi ;;
         help|-h|--help) pal_usage ;;
         *)              pal_set "$sub" "$@" ;;
+    esac
+}
+
+# ======================================================================== security alerts (revolt guard)
+# /usr/local/bin/revolt-guard (dinit service revolt-guard, root) writes suspicious events to /var/log/revolt-guard.log
+# (JSON lines, readable by wheel); `revolt guard notify` (started at login) shows them as desktop notifications.
+GUARD_LOG=/var/log/revolt-guard.log
+GUARD_BIN=/usr/local/bin/revolt-guard
+guard_running() { pgrep -f "$GUARD_BIN daemon" >/dev/null 2>&1; }
+guard_usage() {
+    cat <<'USAGE'
+Usage: revolt guard [status]        is it running, Secure Boot, the last alerts
+       revolt guard log [N]         the last N alerts (default 30); --all also shows the log-only entries
+       revolt guard list --json [N] the same as JSON (the shell's Security card)
+       revolt guard check           compare the watched files with the baseline now (root)
+       revolt guard baseline        accept the current state of the watched files (root; after your own changes)
+       revolt guard setup           enable the service and the firewall's log rule for port scans (root)
+       revolt guard test            write a test alert (root)
+       revolt guard notify          desktop notifications for new alerts (started at login by itself)
+
+Watches: wrong passwords and locked accounts (sudo, su, login, ssh, lock screen), logins from the network, new
+listening ports, port scans and repeated connection attempts (firewall), new USB devices (keyboards flagged),
+kernel modules loaded later on, Secure Boot turned off, changes to /boot, accounts, sudo, PAM, SSH, cron, enabled
+services, ld.so.preload, the firewall and SUID programs (every 30 min and before every pacman transaction; pacman's
+own changes become the new baseline). Log: /var/log/revolt-guard.log. Settings: /etc/revolt-os/guard.conf
+USAGE
+}
+guard_lines() { # N [all] -> the last N events as JSON lines
+    [[ -r $GUARD_LOG ]] || return 0
+    if [[ ${2:-} == all ]]; then tail -n "$1" "$GUARD_LOG"
+    else grep -v '"sev":"log"' "$GUARD_LOG" | tail -n "$1"; fi
+}
+guard_print() { # N [all]
+    local n=${1:-30} sev t title body c
+    [[ -r $GUARD_LOG ]] || { [[ -e $GUARD_LOG ]] && die "cannot read $GUARD_LOG (wheel group or root)"; info "no alerts yet"; return 0; }
+    while IFS=$'\t' read -r t sev title body; do
+        case $sev in crit) c=$R ;; warn) c=$Y ;; *) c=$D ;; esac
+        printf '%s %s%-4s%s %s%s%s\n' "$t" "$c" "$sev" "$N" "$B" "$title" "$N"
+        [[ -n $body ]] && printf '                         %s\n' "$body"
+    done < <(guard_lines "$n" "${2:-}" | jq -r '[.time, .sev, .title, .body] | @tsv' 2>/dev/null)
+}
+guard_setup() {
+    ((EUID == 0)) || die "run it with sudo"
+    [[ -x $GUARD_BIN ]] || die "$GUARD_BIN is missing (reinstall: cp /usr/share/revolt-os/revolt-guard $GUARD_BIN)"
+    if [[ ! -e /etc/dinit.d/revolt-guard ]]; then install -Dm644 /usr/share/revolt-os/revolt-guard.dinit /etc/dinit.d/revolt-guard; fi
+    for h in 00-revolt-guard-pre.hook zzz-revolt-guard-post.hook; do
+        [[ -e /etc/pacman.d/hooks/$h ]] || install -Dm644 "/usr/share/revolt-os/$h" "/etc/pacman.d/hooks/$h"
+    done
+    dinitctl enable revolt-guard 2>/dev/null || dinitctl start revolt-guard || warn "could not start revolt-guard"
+    ok "revolt-guard runs (and starts at boot)"
+    if [[ -w $FW_CONF ]] && grep -q 'table inet revolt' "$FW_CONF" && ! grep -q 'revolt-drop' "$FW_CONF"; then
+        local t; t=$(mktemp)
+        awk '{ print } /udp dport @open_udp accept/ && !done {
+                print "        # refused attempts to reach this computer (unicast, rate-limited) go to the kernel log: revolt-guard reports"
+                print "        # port scans and repeated attempts from them"
+                print "        meta pkttype host ct state new limit rate 20/second burst 40 packets log prefix \"revolt-drop \" level info"
+                done = 1 }' "$FW_CONF" >"$t"
+        if nft -c -f "$t" 2>/dev/null; then cat "$t" >"$FW_CONF"; nft -f "$FW_CONF" && ok "firewall: refused attempts are logged (port scan alerts)"
+        else warn "could not add the log rule to $FW_CONF"; fi
+        rm -f "$t"
+    fi
+    "$GUARD_BIN" baseline setup >/dev/null 2>&1 || true
+}
+guard_status() {
+    msg "Revolt guard"
+    if guard_running; then ok "running"; else warn "not running (sudo revolt guard setup)"; fi
+    if [[ -r $FW_CONF ]]; then
+        grep -q 'revolt-drop' "$FW_CONF" && info "port scan detection: on" || info "port scan detection: off (sudo revolt guard setup adds the firewall's log rule)"
+    fi
+    info "Secure Boot: $(sb_state_text)"
+    local n24=0 c
+    if [[ -r $GUARD_LOG ]]; then
+        c=$(( $(date +%s) - 86400 ))
+        n24=$(jq -r --argjson c "$c" 'select(.epoch > $c and .sev != "log") | .sev' "$GUARD_LOG" 2>/dev/null | wc -l)
+    fi
+    info "alerts in the last 24 h: $n24"
+    echo; guard_print 8
+}
+# desktop notifications for new events; one instance per session
+guard_notify() {
+    ((EUID)) || die "run it as your user"
+    have notify-send || die "notify-send is missing (libnotify)"
+    local pidf=${XDG_RUNTIME_DIR:-/tmp}/revolt-guard-notify.pid seen=$HOME/.local/state/revolt/guard.seen
+    if [[ -f $pidf ]] && kill -0 "$(cat "$pidf")" 2>/dev/null; then return 0; fi
+    echo $$ >"$pidf"
+    mkdir -p "${seen%/*}"
+    [[ -r $GUARD_LOG ]] || { sleep 30; [[ -r $GUARD_LOG ]] || { rm -f "$pidf"; return 0; }; }
+    # what happened while you were away (since the last notification shown)
+    local last missed crit
+    last=$(cat "$seen" 2>/dev/null || echo 0); [[ $last =~ ^[0-9]+$ ]] || last=0
+    if ((last > 0)); then
+        missed=$(jq -r --argjson l "$last" 'select(.epoch > $l and .sev != "log" and .sev != "info") | .sev' "$GUARD_LOG" 2>/dev/null)
+        if [[ -n $missed ]]; then
+            crit=$(grep -c crit <<<"$missed")
+            notify-send -a "Revolt guard" -i security-medium -u "$( ((crit)) && echo critical || echo normal)" \
+                "$(wc -l <<<"$missed") security alert(s) while you were away" "$crit critical. Details: revolt guard log, or ReVolt options -> Security"
+        fi
+    fi
+    date +%s >"$seen"
+    local sev title body epoch u icon
+    tail -n0 -F "$GUARD_LOG" 2>/dev/null | while IFS= read -r line; do
+        IFS=$'\t' read -r epoch sev title body < <(jq -r '[.epoch, .sev, .title, .body] | @tsv' <<<"$line" 2>/dev/null) || continue
+        case $sev in
+            crit) u=critical; icon=security-low ;;
+            warn) u=normal;   icon=security-medium ;;
+            info) u=low;      icon=dialog-information ;;
+            *)    continue ;;
+        esac
+        notify-send -a "Revolt guard" -u "$u" -i "$icon" "$title" "$body"
+        echo "$epoch" >"$seen"
+    done
+    rm -f "$pidf"
+}
+cmd_guard() {
+    local sub=${1:-status}; shift || true
+    case $sub in
+        status|st)      guard_status ;;
+        log)            if [[ ${1:-} == --all ]]; then guard_print "${2:-30}" all; else guard_print "${1:-30}"; fi ;;
+        list)           [[ ${1:-} == --json ]] && shift
+                        guard_lines "${1:-20}" | jq -s -c . 2>/dev/null || echo '[]' ;;
+        check)          ((EUID == 0)) || die "run it with sudo"; "$GUARD_BIN" check ;;
+        baseline)       ((EUID == 0)) || die "run it with sudo"; "$GUARD_BIN" baseline manual && ok "the current state is the new baseline" ;;
+        setup)          guard_setup ;;
+        test)           ((EUID == 0)) || die "run it with sudo"
+                        "$GUARD_BIN" emit warn test "Test alert" "revolt guard test - notifications work" && ok "test alert written" ;;
+        notify)         guard_notify ;;
+        help|-h|--help) guard_usage ;;
+        *)              die "unknown: revolt guard $sub (revolt guard help)" ;;
+    esac
+}
+
+# ======================================================================== Secure Boot (revolt secureboot)
+# Own keys (sbctl) + Microsoft's (-m: GPU firmware, Windows), a GRUB built for Secure Boot (all modules inside
+# grubx64.efi, --disable-shim-lock), signed GRUB and kernels; a pacman hook signs new kernels. The firmware then only
+# starts what is signed with these keys. /boot is inside LUKS (GRUB decrypts it), so grub.cfg and the initramfs are
+# protected by the encryption. Turning Secure Boot ON is done in the firmware by you, after `setup`.
+SB_CONF=/etc/revolt-os/secureboot.conf
+efivar_byte() { # name -> last byte of the EFI global variable
+    local f
+    f=$(compgen -G "/sys/firmware/efi/efivars/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c" | head -1)
+    [[ -r $f ]] && od -An -tu1 -j4 -N1 "$f" | tr -d ' '
+}
+sb_state() {
+    [[ -d /sys/firmware/efi ]] || { echo bios; return; }
+    if [[ $(efivar_byte SetupMode) == 1 ]]; then echo setup
+    elif [[ $(efivar_byte SecureBoot) == 1 ]]; then echo on
+    else echo off; fi
+}
+sb_state_text() {
+    case $(sb_state) in
+        on)    echo "on" ;;
+        off)   echo "off" ;;
+        setup) echo "off - the firmware is in Setup Mode (keys can be enrolled)" ;;
+        bios)  echo "not available (legacy BIOS boot)" ;;
+    esac
+}
+sb_conf_get() { [[ -r $SB_CONF ]] && sed -n "s/^$1=//p" "$SB_CONF" | tail -1; }
+sb_conf_set() { mkdir -p "${SB_CONF%/*}"; touch "$SB_CONF"; sed -i "/^$1=/d" "$SB_CONF"; echo "$1=$2" >>"$SB_CONF"; }
+sb_keys() { [[ -d /var/lib/sbctl/keys || -d /usr/share/secureboot/keys ]]; }
+sb_efi_files() { # Revolt's GRUB binaries on the ESP
+    local f
+    for f in /boot/efi/EFI/Revolt/grubx64.efi /boot/efi/EFI/BOOT/BOOTX64.EFI; do
+        [[ -f $f ]] || continue
+        [[ $f == */BOOT/* ]] && ! grep -aq 'grub rescue>' "$f" && continue   # the fallback path may hold another loader
+        echo "$f"
+    done
+}
+sb_sign_all() { # quiet
+    local f n=0 q=${1:-0}
+    sb_keys || { ((q)) || warn "no Secure Boot keys yet (sudo revolt secureboot setup)"; return 0; }
+    for f in $(sb_efi_files) /boot/vmlinuz-*; do
+        [[ -f $f ]] || continue
+        if sbctl sign -s "$f" >/dev/null 2>&1; then n=$((n + 1)); else warn "could not sign $f"; fi
+    done
+    sbctl sign-all >/dev/null 2>&1 || true
+    ((q)) || ok "signed: $n file(s)"
+    [[ -x /usr/local/bin/revolt-guard ]] && /usr/local/bin/revolt-guard baseline secureboot >/dev/null 2>&1
+    return 0
+}
+sb_grub() { # reinstall GRUB built for Secure Boot
+    local mods id=Revolt
+    mods=$(ba_sb_grub_modules /usr/lib/grub/x86_64-efi)
+    [[ -n $mods ]] || die "no GRUB modules found in /usr/lib/grub/x86_64-efi"
+    info "GRUB for Secure Boot: $(wc -w <<<"$mods") modules built in"
+    if [[ -d /boot/efi/EFI/Revolt ]]; then
+        grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id="$id" --modules="$mods" --disable-shim-lock \
+            || die "grub-install failed"
+    else
+        grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --modules="$mods" --disable-shim-lock \
+            || die "grub-install failed"
+    fi
+    install -Dm755 /usr/share/revolt-os/05_revolt_secureboot /etc/grub.d/05_revolt_secureboot 2>/dev/null
+    # the Revolt disk-passphrase screen (grub-install just replaced it with GRUB's plain prompt)
+    if [[ -x /usr/local/bin/revolt-grub-image ]]; then /usr/local/bin/revolt-grub-image || warn "passphrase screen: kept GRUB's plain prompt"; fi
+    grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1 || warn "grub-mkconfig failed"
+    sb_conf_set SB_GRUB 1
+}
+sb_enroll() {
+    [[ $(sb_state) == setup ]] || {
+        warn "the firmware is not in Setup Mode - keys cannot be enrolled now"
+        cat <<'TXT'
+   1. Reboot into the firmware setup (UEFI / BIOS), Secure Boot section.
+   2. Choose "Reset to Setup Mode", "Clear Secure Boot keys" or "Delete all keys" (names differ by vendor).
+      Leave Secure Boot itself OFF for now. Save and boot Revolt.
+   3. sudo revolt secureboot enroll
+   4. Back in the firmware: turn Secure Boot ON.
+TXT
+        return 1
+    }
+    sbctl enroll-keys -m || die "sbctl enroll-keys failed"
+    sb_conf_set SB_ENROLLED 1
+    ok "keys enrolled (yours + Microsoft's). Now turn Secure Boot ON in the firmware."
+}
+sb_status() {
+    msg "Secure Boot"
+    info "state:       $(sb_state_text)"
+    info "keys:        $(sb_keys && echo "created (sbctl)" || echo "none yet")"
+    info "enrolled:    $([[ $(sb_conf_get SB_ENROLLED) == 1 ]] && echo yes || echo no)"
+    info "GRUB:        $([[ $(sb_conf_get SB_GRUB) == 1 ]] && echo "built for Secure Boot" || echo "not built for Secure Boot yet")"
+    if have sbctl && sb_keys && ((EUID == 0)); then
+        local bad; bad=$(sbctl verify 2>/dev/null | grep -c 'not signed')
+        if ((bad)); then warn "$bad file(s) not signed: sudo revolt secureboot sign"; else ok "everything sbctl knows is signed"; fi
+    fi
+    case $(sb_state) in
+        on) ok "the firmware only starts what is signed" ;;
+        *)  if [[ $(sb_conf_get SB_ENROLLED) == 1 ]]; then warn "keys are enrolled but Secure Boot is off: turn it on in the firmware"
+            else info "next: sudo revolt secureboot setup"; fi ;;
+    esac
+}
+sb_usage() {
+    cat <<'USAGE'
+Usage: revolt secureboot [status]   state, keys, what is signed
+       revolt secureboot setup      everything: keys, GRUB for Secure Boot, signing, enrolling (if the firmware is in
+                                    Setup Mode) - then turn Secure Boot on in the firmware (root)
+       revolt secureboot enroll     enroll the keys (firmware in Setup Mode; yours + Microsoft's) (root)
+       revolt secureboot sign       sign GRUB and every kernel again (a pacman hook does it after updates) (root)
+       revolt secureboot grub       reinstall GRUB built for Secure Boot (root)
+
+Your own keys (sbctl) plus Microsoft's: without Microsoft's some graphics cards show nothing and Windows would not
+start. If GRUB says "prohibited by secure boot policy" after turning Secure Boot on, turn it off in the firmware
+again - Revolt starts as before - and run `sudo revolt secureboot setup` once more. With Secure Boot on, GRUB shows
+its plain text menu (it refuses unsigned fonts, so the theme stays off).
+USAGE
+}
+cmd_secureboot() {
+    local sub=${1:-status}; shift || true
+    case $sub in
+        status|st) sb_status; return 0 ;;
+        help|-h|--help) sb_usage; return 0 ;;
+    esac
+    ((EUID == 0)) || die "run it with sudo"
+    [[ $(sb_state) == bios ]] && die "this computer started in legacy BIOS mode - Secure Boot needs UEFI"
+    have sbctl || { info "installing sbctl"; pacman -S --needed --noconfirm sbctl || die "cannot install sbctl"; }
+    case $sub in
+        setup)
+            if sb_keys; then info "keys exist"; else sbctl create-keys || die "sbctl create-keys failed"; ok "keys created"; fi
+            sb_grub
+            sb_sign_all
+            install -Dm644 /usr/share/revolt-os/zz-revolt-secureboot.hook /etc/pacman.d/hooks/zz-revolt-secureboot.hook 2>/dev/null
+            if [[ $(sb_conf_get SB_ENROLLED) == 1 && $(sb_state) == on ]]; then ok "Secure Boot is on and everything is signed"
+            else sb_enroll && info "after turning it on: revolt secureboot  (should say: on)"; fi
+            sbctl verify 2>/dev/null | grep -v '^$' | sed 's/^/   /' ;;
+        enroll) sb_enroll ;;
+        sign)   [[ ${1:-} == --quiet ]] && { sb_sign_all 1; return 0; }; sb_sign_all; sbctl verify 2>/dev/null | sed 's/^/   /' ;;
+        grub)   sb_grub; sb_sign_all ;;
+        *)      die "unknown: revolt secureboot $sub (revolt secureboot help)" ;;
     esac
 }
 
@@ -2903,6 +3194,8 @@ Commands:
   fw [open|close] PORT      firewall: open / close ports for incoming connections (revolt fw help)
   wpapermgr, wallpaper, wp  wallpapers: live wall-hunt scenes, images, palette (revolt wpapermgr help)
   palette                   colour palettes of the desktop (live wallpapers): list, set, pick (revolt palette help)
+  guard                     security alerts: wrong passwords, port scans, USB, changed system files (revolt guard help)
+  secureboot                Secure Boot with your own keys: setup, sign, status (revolt secureboot help)
   undercover                look like Windows 10/11, macOS or a hacker console and back (revolt undercover help)
   plugins                   Hyprland plugins: loaded or not and why; 'fix' rebuilds them (revolt plugins help)
   clean                     package cache, orphans, old @.broken-* subvolumes
@@ -2934,6 +3227,8 @@ main() {
         plugins|plugin|hyprpm)      cmd_plugins "$@" ;;
         palette|pal|colors|colours) cmd_palette "$@" ;;
         undercover|uc)              cmd_undercover "$@" ;;
+        guard|alerts)               cmd_guard "$@" ;;
+        secureboot|sb)              cmd_secureboot "$@" ;;
         login)                      cmd_login "$@" ;;
         ui-status)                  cmd_ui_status "$@" ;;
         ui-health)                  cmd_ui_health "$@" ;;
