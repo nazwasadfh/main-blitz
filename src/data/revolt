@@ -1948,7 +1948,7 @@ cmd_ui_status() {
     for p in ${udp//,/ }; do ports+="{\"port\":\"$p\",\"proto\":\"udp\"},"; done
     printf '"firewall":{"installed":%s,"tcp":%s,"udp":%s,"ports":[%s]},' "$([[ -r /etc/nftables.conf ]] && echo true || echo false)" \
         "$(json_s "${tcp//,/}")" "$(json_s "${udp//,/}")" "${ports%,}"
-    printf '"undercover":{"installed":%s},' "$(have undercover && echo true || echo false)"
+    printf '"undercover":{"installed":%s},' "$(uc_bin >/dev/null && echo true || echo false)"
     printf '"secureboot":{"state":"%s","enrolled":%s,"grub":%s},' "$(sb_state)" \
         "$([[ $(sb_conf_get SB_ENROLLED) == 1 ]] && echo true || echo false)" "$([[ $(sb_conf_get SB_GRUB) == 1 ]] && echo true || echo false)"
     printf '"guard":{"installed":%s,"running":%s,"readable":%s,"scan":%s,"recent":%s},' \
@@ -2713,23 +2713,26 @@ uc_usage() {
 Usage: revolt undercover PROFILE [on|off]   PROFILE: win10, win11, macos, hacker (= --hackermode)
        revolt undercover off                back to your desktop (whichever profile is on)
        revolt undercover status             "on (win11)" or "off"
-       revolt undercover ...                anything else goes to undercover itself (undercover --help)
+       revolt undercover ...                anything else goes to undercover itself (revolt undercover --help)
 
 While it is on the shell (illogical-impulse) is stopped; `off` starts it again exactly as it was. Nothing in your
 config files changes. Settings: ~/.config/undercover/undercover.conf (/usr/share/doc/undercover/undercover.conf.example).
 USAGE
 }
+# the package puts undercover in /usr/lib/revolt-os (not in PATH): it is reached only through `revolt undercover`
+UC_BIN=/usr/lib/revolt-os/undercover
+uc_bin() { if [[ -x $UC_BIN ]]; then echo "$UC_BIN"; else command -v undercover; fi; }
 cmd_undercover() {
     ((EUID)) || die "run it as your user, not as root (it changes your desktop session)"
     local a=${1:-}
     [[ $a == help || $a == -h || $a == --help ]] && { uc_usage; return 0; }
-    have undercover || die "undercover is not installed (it comes with the graphical installation; package: undercover)"
+    local uc; uc=$(uc_bin) || die "undercover is not installed (it comes with the graphical installation; package: undercover)"
     case $a in
-        ""|status|st)          exec undercover status ;;
+        ""|status|st)          exec "$uc" status ;;
         help|-h|--help)        uc_usage; return 0 ;;
-        win10|win11|macos)     shift; exec undercover "--$a" "$@" ;;
-        hacker|hackermode|hack) shift; exec undercover --hackermode "$@" ;;
-        *)                     exec undercover "$@" ;;
+        win10|win11|macos)     shift; exec "$uc" "--$a" "$@" ;;
+        hacker|hackermode|hack) shift; exec "$uc" --hackermode "$@" ;;
+        *)                     exec "$uc" "$@" ;;
     esac
 }
 

@@ -255,7 +255,8 @@ its own drawings. The Microsoft wallpapers are not free to redistribute: keep su
     revolt undercover status
     revolt undercover ...            # anything else goes to undercover itself
 
-ReVolt options -> System has a card with the four profiles. While a disguise is on, the shell is stopped (undercover
+Only `revolt undercover`: the package puts undercover in `/usr/lib/revolt-os/` (not in PATH); its entry in the
+app menu (Windows 10, and the actions Windows 11 / macOS / Hacker mode) starts it through `revolt undercover`. ReVolt options -> System has a card with the four profiles. While a disguise is on, the shell is stopped (undercover
 starts it again on `off`). Settings: `~/.config/undercover/undercover.conf`.
 
 ## illogical-impulse + end4-pC (GUI option only)

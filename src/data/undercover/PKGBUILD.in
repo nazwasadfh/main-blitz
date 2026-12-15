@@ -35,4 +35,12 @@ check() {
 
 package() {
 	make -C "$srcdir/undercover" DESTDIR="$pkgdir" PREFIX=/usr MACSHELL_SRC="$srcdir/macshell" install
+	# Revolt: only `revolt undercover` - not a command in PATH; the launcher entry starts it through revolt. It finds
+	# its files through /usr/share/undercover, and calls itself by its own path (UNDERCOVER_BIN), so it works from here.
+	install -d "$pkgdir/usr/lib/revolt-os"
+	mv "$pkgdir/usr/bin/undercover" "$pkgdir/usr/lib/revolt-os/undercover"
+	rmdir "$pkgdir/usr/bin" 2>/dev/null || true
+	sed -i -E 's/^Exec=undercover --(win10|win11|macos)/Exec=revolt undercover \1/; s/^Exec=undercover --hackermode/Exec=revolt undercover hacker/' \
+		"$pkgdir/usr/share/applications/undercover.desktop"
+	! grep -q '^Exec=undercover' "$pkgdir/usr/share/applications/undercover.desktop"
 }
