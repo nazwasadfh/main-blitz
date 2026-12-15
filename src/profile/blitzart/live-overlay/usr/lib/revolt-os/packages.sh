@@ -102,6 +102,7 @@ BA_REPO_PKGS=(paru)   # chaotic-aur
 # SDDM with Revolt's own theme (plain QtQuick, Qt 6 greeter); qt6-5compat is also used by the shell (illogical-impulse).
 BA_GUI_PKGS=(
     sddm sddm-dinit qt6-5compat qt6-virtualkeyboard ttf-roboto xorg-server
+    cava   # wall-hunt: the eye of the live wallpaper moves on the beat of the music
     hyprland hyprpm ninja xdg-desktop-portal-hyprland hyprlock hypridle qt5-wayland qt6-wayland qt6-svg
     # hyprpm (headers + plugins are prebuilt in the ISO, rebuilt after a Hyprland upgrade): hyprpm's own list
     # (cmake cpio hyprwayland-scanner pkg-config g++ gcc git) + Hyprland's optional deps for plugins

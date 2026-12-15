@@ -183,6 +183,10 @@ rail, before "All"; in "All" its sections come first):
   terminal asks for a password - it only reads the terminal's echo/line-mode settings, never what is typed) and
   "Wide pupils for password crackers" (the pupil fills the iris while hashcat or an aircrack-ng tool runs in the
   focused terminal; `revolt wpapermgr option crackers on|off|"hashcat john ..."`).
+  "The eye: fear and music" (wall-hunt 2eb4c27): searching around in fear while no window has focus (and after how
+  long), moving on the beat of the music through cava (accents or every hit, which hits count, how far, the pupil
+  kick). `revolt wpapermgr option scared.enabled|scared.idle|music.<key> VALUE` sets any of wall-hunt's `[scared]` /
+  `[music]` keys; `cava` is in the graphical packages.
   The text cursor and the last line need kitty's remote control socket: `revolt wpapermgr kitty` adds `listen_on` to kitty.conf (the
   Wallpaper card has a button while it is missing).
 - **System**: health check (`revolt doctor --json`; last result with its problems, "Check now", "Fix" and the full
