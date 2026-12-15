@@ -54,6 +54,83 @@ ROOT_DEV=""            # the device btrfs is made on: the root partition, or /de
 have dialog || die "dialog is missing."
 
 DLG() { dialog --backtitle "$TITLE" "$@"; }
+
+# Secure Boot state of this computer's firmware: setup (keys can be enrolled), on, off, bios (no UEFI)
+efivar_byte() {
+    local f; f=$(compgen -G "/sys/firmware/efi/efivars/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c" | head -1)
+    [[ -r $f ]] && od -An -tu1 -j4 -N1 "$f" | tr -d ' '
+}
+fw_sb_state() {
+    [[ -d /sys/firmware/efi ]] || { echo bios; return; }
+    if [[ $(efivar_byte SetupMode) == 1 ]]; then echo setup
+    elif [[ $(efivar_byte SecureBoot) == 1 ]]; then echo on
+    else echo off; fi
+}
+# reboot straight into the firmware setup (OsIndications: boot to firmware UI), if the firmware supports it
+fw_setup_supported() { local b; b=$(efivar_byte OsIndicationsSupported); [[ -n $b ]] && (( b & 1 )); }
+reboot_to_firmware() {
+    local v=/sys/firmware/efi/efivars/OsIndications-8be4df61-93ca-11d2-aa0d-00e098032b8c
+    [[ -e $v ]] && chattr -i "$v" 2>/dev/null
+    printf '\x07\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00' >"$v" 2>/dev/null || return 1
+    sync; reboot
+}
+FW_SB_HOWTO="In the firmware (UEFI) setup, Secure Boot section:
+  - \"Reset to Setup Mode\", \"Clear Secure Boot Keys\" or \"Delete all keys\"
+    (names differ by vendor; on ThinkPads: Security -> Secure Boot)
+  - save, boot this ISO again and start the installation: Revolt then
+    enrolls its own keys (+ Microsoft's) by itself
+  - after the installation: turn Secure Boot on in the firmware"
+
+# Before installing: can the system be installed for this firmware's Secure Boot state? (returns 1 = back to the menu)
+secureboot_check() {
+    local st; st=$(fw_sb_state)
+    case $st in
+        bios) return 0 ;;
+        setup) return 0 ;;   # keys are enrolled during the installation
+        off)
+            ((SECUREBOOT)) || return 0
+            DLG --title "Secure Boot" --yes-label "Install" --no-label "Back" --yesno "Secure Boot is OFF in this computer's firmware and it is not in Setup Mode,
+so Revolt cannot enroll its keys now.\n
+Revolt will be installed WITHOUT Secure Boot - possible, because it is off.
+Everything is signed and the keys are made, so it can be turned on later:\n
+  1. firmware: Secure Boot -> \"Reset to Setup Mode\" / \"Clear Secure Boot Keys\"
+  2. boot Revolt:  sudo revolt secureboot enroll
+  3. firmware: turn Secure Boot on\n
+Install without Secure Boot now?" 20 84 || return 1
+            return 0 ;;
+        on)
+            if ((!SECUREBOOT)); then
+                msgbox "Secure Boot is ON in this computer's firmware, but the option "Secure Boot" is off:
+the installed system would not start.
+
+Turn the option on (recommended), or turn Secure Boot off in the firmware." "Secure Boot"
+                return 1
+            fi
+            local choice
+            while true; do
+                choice=$(DLG --stdout --title "Secure Boot is ON" --menu "Secure Boot is ON and the firmware is not in Setup Mode.\nThe installed system needs one of these to start:\n
+ Setup Mode  (recommended): Revolt enrolls its own keys (+ Microsoft's) while
+             installing - after that only what YOU signed can start.
+ Secure Boot off (not recommended): installed without Secure Boot.\n
+$( fw_setup_supported && echo "Reboot into the firmware setup now?" || echo "Open the firmware setup at the next start (the key differs: F1, F2, Del, Esc ...).")" 21 84 4 \
+                    s "Setup Mode - recommended (reboot into the firmware setup)" \
+                    o "Secure Boot off - not recommended (reboot into the firmware setup)" \
+                    h "How to (text)" \
+                    b "Back") || return 1
+                case $choice in
+                    s|o)
+                        if fw_setup_supported; then
+                            yesno "Reboot into the firmware setup now?\n\n$( [[ $choice == s ]] && echo "Choose \"Reset to Setup Mode\" / \"Clear Secure Boot Keys\"" || echo "Turn Secure Boot off"), save, then boot this ISO again." "Reboot" \
+                                && { reboot_to_firmware || msgbox "The firmware did not accept it - reboot and open its setup yourself."; }
+                        else
+                            msgbox "This firmware cannot be opened from Linux: reboot and press its setup key (F1, F2, Del, Esc ...)."
+                        fi ;;
+                    h) DLG --title "Secure Boot" --msgbox "$FW_SB_HOWTO\n\nOr (not recommended): turn Secure Boot off there; Revolt is then installed\nwithout it (it can be turned on later: revolt secureboot)." 18 80 ;;
+                    *) return 1 ;;
+                esac
+            done ;;
+    esac
+}
 msgbox() { DLG --title "${2:-Revolt}" --msgbox "$1" 12 66; }
 yesno()  { DLG --title "${2:-Confirm}" --defaultno --yesno "$1" 12 66; }
 input()  { DLG --stdout --title "$1" --inputbox "$2" 10 66 "${3:-}"; }
@@ -497,7 +574,8 @@ signed with them, so nobody can swap GRUB for one that steals the disk passphras
   otherwise later: clear the keys in the firmware, then: sudo revolt secureboot enroll
 - YOU turn Secure Boot on in the firmware afterwards (Revolt also starts with it off)\n
 With Secure Boot on, GRUB shows a plain text menu (no theme).\n
-Prepare Secure Boot?" 22 88; then SECUREBOOT=1; else SECUREBOOT=0; fi ;;
+This computer now: Secure Boot $(case $(fw_sb_state) in setup) echo "in Setup Mode - keys are enrolled while installing";; on) echo "ON, not in Setup Mode - see the check before installing";; off) echo "off, not in Setup Mode - installed without it, enable later";; *) echo "not available (BIOS boot)";; esac).\n
+Prepare Secure Boot?" 24 88; then SECUREBOOT=1; else SECUREBOOT=0; fi ;;
             n) nmtui; net_check ;;
             u) if ((!NET)); then msgbox "Offline: the packages from the ISO are installed.\nUpdate later with: revolt update"
                elif DLG --title "Update at the end" --defaultno --yesno "Update to the newest packages at the end of the installation?\n
@@ -521,6 +599,7 @@ validate() {
         msgbox "Encryption (LUKS2) is on, but no passphrase is set.\n\nConfigure LUKS first: Encryption -> set the passphrase\n(or choose \"No encryption\" there)."
         return 1
     fi
+    secureboot_check || return 1
     if ((!NET)); then   # offline: what is not on the ISO needs the network - or is left out
         ((BA_OFFLINE_BASE)) || { msgbox "No network and no complete offline repo on this ISO.\nConfigure the network first."; return 1; }
         if ((GUI && !BA_OFFLINE_GUI)); then

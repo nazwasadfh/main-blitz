@@ -380,9 +380,24 @@ with `grub-mkimage`: a memdisk with the background (`src/data/luks-screen/backgr
 (`revolt.pf2`, DejaVu Sans Mono 20 px, made with grub-mkfont), an early config that hands over to normal mode with
 the screen's script - Revolt's colours, the passphrase prompt, and a retry on a wrong passphrase instead of
 "grub rescue>" - then GRUB's usual menu. Every module is built in, so it also works under Secure Boot (there GRUB
-refuses unsigned fonts and the screen is plain text in the same colours). grub-install's own image is kept as
-`*.grub-install`: `sudo revolt-grub-image --restore` puts it back. Tested in QEMU/OVMF with a LUKS2 (pbkdf2) disk:
+refuses unsigned fonts and the screen is plain text in the same colours). grub-install's own image is kept in
+`/var/lib/revolt-os/grub-image/` (not on the ESP, where an unsigned copy would confuse `sbctl verify`):
+`sudo revolt-grub-image --restore` puts it back. Tested in QEMU/OVMF with a LUKS2 (pbkdf2) disk:
 wrong passphrase -> retry, right passphrase -> GRUB's menu.
+
+## Live ISO with Secure Boot on
+
+The ISO starts with Secure Boot on through **shim** signed by Microsoft (AUR `shim-signed`: Fedora's shim and
+MokManager). build-iso rebuilds the ISO's GRUB for it - every module built in, an SBAT section (shim requires it),
+an early config that finds the ISO by a marker file - and signs GRUB and the kernel with the **Revolt MOK key** of
+the build machine: `/var/cache/revolt-os-build/secureboot/MOK.{key,crt,cer}`, made once and kept, so a computer
+enrolls it once for every ISO built there. `REVOLT_ISO_SECUREBOOT=0` turns it off.
+
+First start with Secure Boot on: shim does not know the key yet and opens MokManager ->
+**Enroll key from disk** -> the ISO's EFI partition -> `revolt-mok.cer` -> Continue -> Yes -> Reboot. From then on
+the ISO starts (GRUB shows its text menu: locked down, it refuses unsigned fonts). With Secure Boot off nothing
+changes. Works with the firmware's own keys and with keys enrolled by `revolt secureboot` (it keeps Microsoft's).
+Tested in QEMU/OVMF with Secure Boot on (Microsoft keys): shim -> GRUB (SBAT checked, lockdown=y) -> menu.
 
 ## Security alerts: `revolt guard`
 
@@ -419,8 +434,12 @@ Secure Boot: every module it needs is inside `grubx64.efi` (`--modules=...`, lis
 `zz-revolt-secureboot.hook` signs new kernels. `/boot` is inside LUKS, so grub.cfg and the initramfs are covered by the
 encryption; the ESP only holds the signed `grubx64.efi`.
 
-The installer prepares it (option "Secure Boot", on by default) and enrolls the keys when the firmware is in Setup
-Mode. Otherwise: firmware -> clear the Secure Boot keys / Setup Mode, boot, `sudo revolt secureboot enroll`. Turning
+The installer prepares it (option "Secure Boot", on by default) and checks the firmware before installing:
+**Setup Mode** -> the keys are enrolled while installing (then turn Secure Boot on); **Secure Boot off** -> a note
+that Revolt is installed without it (everything is signed, it can be enabled later: Setup Mode + `sudo revolt
+secureboot enroll`); **Secure Boot on** -> Setup Mode (recommended) or Secure Boot off (not recommended), with a
+"reboot into the firmware setup" (OsIndications) where the firmware supports it. With the option off and Secure Boot
+on it refuses: the installed system would not start. Otherwise: firmware -> clear the Secure Boot keys / Setup Mode, boot, `sudo revolt secureboot enroll`. Turning
 Secure Boot ON is always done by you in the firmware.
 
     revolt secureboot             # state, keys, enrolled, GRUB

@@ -1114,6 +1114,90 @@ rebrand_boot_menu() { # <iso_root>
     return 0
 }
 
+# ------------------------------------------------------------------ Secure Boot for the live ISO
+# The ISO boots with Secure Boot on through shim, signed by Microsoft (the AUR package shim-signed: Fedora's shim and
+# MokManager). shim starts our GRUB and GRUB our kernel only if they are signed with a key shim trusts: the Revolt MOK
+# key of this build machine ($STATE_DIR/secureboot/MOK.*, made once and kept, so it is enrolled once per computer).
+# The first start with Secure Boot on shows MokManager: "Enroll key from disk" -> the EFI partition of the ISO ->
+# revolt-mok.cer -> Continue -> Yes -> Reboot. Without Secure Boot nothing changes (shim simply starts GRUB).
+# GRUB is rebuilt for it: every module built in (Secure Boot locks GRUB down: no modules from the ISO), an SBAT
+# section (shim requires one), an early config that finds the ISO by a marker file. REVOLT_ISO_SECUREBOOT=0: off.
+iso_secureboot() { # <iso_root>
+    local root=$1 sb=$BUILD_ROOT/build/sb key=$STATE_DIR/secureboot id mods m f size
+    [[ ${REVOLT_ISO_SECUREBOOT:-1} == 1 ]] || { info "live ISO Secure Boot: off (REVOLT_ISO_SECUREBOOT=0)"; return 0; }
+    msg "Live ISO: Secure Boot (shim + Revolt MOK key)"
+    br pacman -S --needed --noconfirm grub sbsigntools mtools dosfstools openssl >/dev/null \
+        || { warn "cannot install grub/sbsigntools/mtools in the build root"; return 1; }
+    local d; d=$(aur_fetch shim-signed) || { warn "shim-signed is not in the AUR"; return 1; }
+    build_recipe "$d" || return 1
+    br pacman -S --noconfirm shim-signed >/dev/null 2>&1 || { warn "cannot install shim-signed in the build root"; return 1; }
+    [[ -f $BUILD_ROOT/usr/share/shim-signed/shimx64.efi && -f $BUILD_ROOT/usr/share/shim-signed/mmx64.efi ]] \
+        || { warn "shim-signed has no shimx64.efi / mmx64.efi"; return 1; }
+
+    # the MOK key: made once, kept (an ISO built later uses the same one - nothing to enroll again)
+    mkdir -p "$key"; chmod 700 "$key"
+    if [[ ! -f $key/MOK.key || ! -f $key/MOK.crt ]]; then
+        rm -rf "$sb"; mkdir -p "$sb"
+        br openssl req -newkey rsa:2048 -nodes -keyout /build/sb/MOK.key -new -x509 -sha256 -days 7300 \
+            -subj "/CN=Revolt live ISO (MOK of $(hostname -s 2>/dev/null || echo build))/" -out /build/sb/MOK.crt >/dev/null 2>&1 \
+            || { warn "openssl could not make the MOK key"; return 1; }
+        br openssl x509 -in /build/sb/MOK.crt -outform DER -out /build/sb/MOK.cer || return 1
+        install -m600 "$sb/MOK.key" "$key/MOK.key"; install -m644 "$sb/MOK.crt" "$sb/MOK.cer" "$key/"
+        info "new MOK key: $key (keep it - ISOs signed with it need no new enrolment)"
+    fi
+    rm -rf "$sb"; mkdir -p "$sb"; install -m600 "$key/MOK.key" "$key/MOK.crt" "$key/MOK.cer" "$sb/"
+
+    # GRUB: all modules inside (plus every module the ISO's menu loads), SBAT, early config
+    id=$(date +%s)-$RANDOM
+    : >"$root/boot/revolt-live-$id"
+    printf '%s\n' "search --no-floppy --set=root --file /boot/revolt-live-$id" 'set prefix=($root)/boot/grub' >"$sb/early.cfg"
+    mods="$(ba_sb_grub_modules "$BUILD_ROOT/usr/lib/grub/x86_64-efi") iso9660 udf part_apple efi_gop efi_uga"
+    for m in $(sed -n 's/^[[:space:]]*insmod[[:space:]]\+\([A-Za-z0-9_]\+\).*/\1/p' "$root"/boot/grub/*.cfg 2>/dev/null | sort -u); do
+        mods+=" $m"
+    done
+    mods=$(for m in $mods; do [[ -f $BUILD_ROOT/usr/lib/grub/x86_64-efi/$m.mod ]] && echo "$m"; done | sort -u | tr '\n' ' ')
+    local sbat=/usr/share/grub/sbat.csv
+    [[ -f $BUILD_ROOT$sbat ]] || { warn "the build root's GRUB has no sbat.csv - shim would refuse GRUB"; return 1; }
+    # shellcheck disable=SC2086
+    br grub-mkimage -O x86_64-efi -o /build/sb/grubx64.efi -c /build/sb/early.cfg -p /boot/grub --sbat "$sbat" $mods \
+        || { warn "grub-mkimage failed"; return 1; }
+    br sbsign --key /build/sb/MOK.key --cert /build/sb/MOK.crt --output /build/sb/grubx64.efi /build/sb/grubx64.efi >/dev/null \
+        || { warn "sbsign (GRUB) failed"; return 1; }
+    # the kernels
+    for f in "$root"/boot/vmlinuz*; do
+        [[ -f $f ]] || continue
+        cp "$f" "$sb/k"
+        br sbsign --key /build/sb/MOK.key --cert /build/sb/MOK.crt --output /build/sb/k.signed /build/sb/k >/dev/null \
+            || { warn "sbsign failed: ${f##*/}"; return 1; }
+        cp "$sb/k.signed" "$f"
+    done
+    cp "$BUILD_ROOT/usr/share/shim-signed/shimx64.efi" "$BUILD_ROOT/usr/share/shim-signed/mmx64.efi" "$sb/"
+
+    # the ISO tree (El Torito EFI boot from a CD) and the EFI partition image (USB sticks)
+    mkdir -p "$root/efi/boot"
+    rm -f "$root"/efi/boot/*.efi "$root"/efi/boot/*.EFI
+    cp "$sb/shimx64.efi" "$root/efi/boot/bootx64.efi"
+    cp "$sb/grubx64.efi" "$sb/mmx64.efi" "$root/efi/boot/"
+    cp "$sb/MOK.cer" "$root/revolt-mok.cer"
+    size=$(( ($(du -cb "$sb"/{shimx64,grubx64,mmx64}.efi "$sb/MOK.cer" | tail -1 | cut -f1) / 1048576) + 4 ))
+    rm -f "$sb/efi.img"; truncate -s "${size}M" "$sb/efi.img"
+    br mkfs.fat -n ARTIX_EFI /build/sb/efi.img >/dev/null || { warn "mkfs.fat failed"; return 1; }
+    br mmd -i /build/sb/efi.img ::/efi ::/efi/boot || return 1
+    br mcopy -i /build/sb/efi.img /build/sb/shimx64.efi ::/efi/boot/bootx64.efi || return 1
+    br mcopy -i /build/sb/efi.img /build/sb/grubx64.efi /build/sb/mmx64.efi ::/efi/boot/ || return 1
+    br mcopy -i /build/sb/efi.img /build/sb/MOK.cer ::/revolt-mok.cer || return 1
+    cp "$sb/efi.img" "$root/efi.img"
+
+    # GRUB refuses unsigned fonts when locked down: the plain text menu then instead of a theme without text (at the
+    # end of grub.cfg: the menu is drawn after the whole file ran)
+    if [[ -f $root/boot/grub/grub.cfg ]] && ! grep -q 'revolt: lockdown' "$root/boot/grub/grub.cfg"; then
+        printf '\n%s\n' '# revolt: lockdown (Secure Boot) - unsigned fonts are refused, use the text menu' \
+            'if [ x"${lockdown}" = xy ]; then unset theme; terminal_output console; fi' >>"$root/boot/grub/grub.cfg"
+    fi
+    rm -f "$sb/MOK.key"
+    ok "live ISO: Secure Boot ready (shim -> GRUB -> kernel, MOK: $key/MOK.cer)"
+}
+
 build_iso_branded() {
     local root
     # stages: chroots (-x, cleans first), squashfs (-sc), boot (-bc), iso (-zc). buildiso ends every stage but the
@@ -1129,6 +1213,7 @@ build_iso_branded() {
     fi
     msg "Rebranding the live ISO boot menu ($root/boot/grub)"
     rebrand_boot_menu "$root" || warn "could not rebrand the boot menu"
+    iso_secureboot "$root" || warn "the live ISO will NOT start with Secure Boot on (it still starts with it off)"
     buildiso -p "$PROFILE" -i "$INIT" -zc
 }
 

@@ -6,7 +6,8 @@
 # also works under Secure Boot (there GRUB refuses fonts that are not signed: the screen stays text, in Revolt colours).
 #
 #   revolt-grub-image            rebuild EFI/Revolt/grubx64.efi (and EFI/BOOT/BOOTX64.EFI if it is Revolt's GRUB)
-#   revolt-grub-image --restore  put grub-install's own image back (kept as *.grub-install)
+#   revolt-grub-image --restore  put grub-install's own image back (kept in /var/lib/revolt-os/grub-image, not on
+#                                the ESP: an unsigned copy there would only confuse `sbctl verify`)
 #   revolt-grub-image --print    show the configs it would build in, change nothing
 # Run it after grub-install (the installer and `revolt secureboot grub` do); sign afterwards under Secure Boot.
 # Files: /usr/share/revolt-os/luks-screen/{background.png,revolt.pf2}
@@ -14,6 +15,8 @@ set -euo pipefail
 ESP=${ESP:-/boot/efi}
 ART=${REVOLT_LUKS_SCREEN:-/usr/share/revolt-os/luks-screen}
 GRUBLIB=/usr/lib/grub/x86_64-efi
+BACKUP=${REVOLT_GRUB_BACKUP:-/var/lib/revolt-os/grub-image}
+bk() { local p=${1#"$ESP"/}; echo "$BACKUP/${p//\//_}"; }   # backup path of an ESP file
 
 die() { echo "revolt-grub-image: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -28,7 +31,10 @@ targets() {
 
 if [[ ${1:-} == --restore ]]; then
     n=0
-    for f in $(targets); do [[ -f $f.grub-install ]] && { cp -f "$f.grub-install" "$f"; n=$((n + 1)); }; done
+    for f in $(targets); do
+        if [[ -f $(bk "$f") ]]; then cp -f "$(bk "$f")" "$f"; n=$((n + 1))
+        elif [[ -f $f.grub-install ]]; then cp -f "$f.grub-install" "$f"; rm -f "$f.grub-install"; n=$((n + 1)); fi
+    done
     echo "restored grub-install's image: $n file(s) (under Secure Boot sign them again: revolt secureboot sign)"
     exit 0
 fi
@@ -113,8 +119,11 @@ grub-mkimage -O x86_64-efi -o "$work/grubx64.efi" -c "$work/early.cfg" -m "$work
 
 n=0
 for f in $(targets); do
-    # grub-install's own image, for --restore (not when the file already is one of ours)
-    grep -aq 'revolt_cryptouuid' "$f" || cp -f "$f" "$f.grub-install"
+    # grub-install's own image, for --restore (not when the file already is one of ours); older versions kept it
+    # next to the image on the ESP - moved away
+    mkdir -p "$BACKUP"; chmod 700 "$BACKUP"
+    if [[ -f $f.grub-install ]]; then mv -f "$f.grub-install" "$(bk "$f")"; fi
+    grep -aq 'revolt_cryptouuid' "$f" || cp -f "$f" "$(bk "$f")"
     cp -f "$work/grubx64.efi" "$f"; n=$((n + 1))
 done
 ((n)) || die "no GRUB image of Revolt found in $ESP/EFI (run grub-install first)"
