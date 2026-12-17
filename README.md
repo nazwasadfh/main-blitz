@@ -183,8 +183,8 @@ rail, before "All"; in "All" its sections come first):
   terminal asks for a password - it only reads the terminal's echo/line-mode settings, never what is typed) and
   "Wide pupils for password crackers" (the pupil fills the iris while hashcat or an aircrack-ng tool runs in the
   focused terminal; `revolt wpapermgr option crackers on|off|"hashcat john ..."`).
-  "The eye: fear and music" (wall-hunt 2eb4c27): searching around in fear while no window has focus (and after how
-  long), moving on the beat of the music through cava (accents or every hit, which hits count, how far, the pupil
+  "The eye: fear and music" (wall-hunt 8f46ca5): searching around in fear while no window has focus (and after how
+  long), moving on the beat of the music through cava (accents or every hit, the bass on its own, which hits count, how far, the pupil
   kick). `revolt wpapermgr option scared.enabled|scared.idle|music.<key> VALUE` sets any of wall-hunt's `[scared]` /
   `[music]` keys; `cava` is in the graphical packages.
   The text cursor and the last line need kitty's remote control socket: `revolt wpapermgr kitty` adds `listen_on` to kitty.conf (the
@@ -493,6 +493,35 @@ medium by them. With an artools that cannot build in stages the ISO is built in 
 The installed system gets the same look: `/usr/share/grub/themes/revolt` (`GRUB_THEME`), the same background with
 "Grand Unified Bootloader for GNU" under REVOLT, Unifont from the grub package, and grub-btrfs' submenu is called
 "Revolt snapshots". Both backgrounds are made by `tools/make-grub-art.py` (Pillow; the PNGs are committed).
+
+### Computers that do not start the ISO
+
+Under the first live entry are two more: **(safe graphics)** adds `nomodeset`, **(compatibility: safe graphics, IOMMU
+off)** adds `nomodeset intel_iommu=off amd_iommu=off iommu=off`.
+
+The live ISO is made to start anywhere; the **installed system is made for this computer** and copies none of that:
+- IOMMU: if the firmware reports one (ACPI DMAR/IVRS - also when the ISO was started with `iommu=off`), it is used:
+  DMA protection (strict) on by default, or at least `intel_iommu=on`. No IOMMU reported -> DMA protection is not
+  offered as "on" (turn on VT-d / AMD-Vi in the firmware).
+- only this CPU's microcode (`intel-ucode` or `amd-ucode`), the GPU drivers found (KMS, no `nomodeset`). NVIDIA:
+  the open modules only for Turing and newer (+ `nvidia-drm.modeset=1 nvidia-drm.fbdev=1`); older cards get nouveau.
+- what the computer has, and nothing it does not (`hw_detect`, packages in `BA_HW_CHOICES`, all cached in the ISO):
+  laptop (battery / chassis type) -> power-profiles-daemon (+ thermald on Intel), Bluetooth adapter -> bluez +
+  bluetoothd, Intel SOF audio -> sof-firmware + alsa-ucm-conf, fingerprint reader -> fprintd, Broadcom Wi-Fi without
+  a driver -> broadcom-wl-dkms, Intel GPU before Broadwell -> libva-intel-driver, virtual machine -> its guest tools
+  (QEMU/SPICE, VirtualBox, VMware), real hardware -> smartmontools + fwupd. Their services are enabled only when their
+  package got installed. PCI devices the live kernel found no driver for are listed in the summary and the log.
+- GRUB gets a submenu **Compatibility (safe graphics, IOMMU off)**: the same kernels with `nomodeset`, IOMMU off and
+  whatever this computer needed to start the ISO (typed with `e`: `acpi=`, `pci=`, `i915.*`, ...). Parameters in
+  `/etc/revolt-os/compat.conf` (`/etc/grub.d/11_revolt_compat`).
+
+The keyring is made fresh at every install (after setting the clock by NTP and,
+online, updating `artix-keyring`/`archlinux-keyring`); if basestrap fails (mostly "unknown trust"/"invalid or corrupted
+package"), the downloaded packages are deleted, the keyring is made again and basestrap runs once more.
+
+At the end the installer checks every service it enabled (boot.d link present, service exists, `dinitcheck`) and keeps
+the list in `/etc/revolt-os/services.list`; `revolt doctor` reports the ones not enabled or not running (`--fix` starts
+them).
 
 ## Installer look
 

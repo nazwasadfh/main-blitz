@@ -1146,6 +1146,28 @@ health_services() {
     elif [[ $INIT == other || $INIT == runit || $INIT == s6 ]]; then hres services skip "Service check not supported for init '$INIT'"
     elif [[ -n $f ]]; then hres services fail "Failed services: $(tr '\n' ' ' <<<"$f")"
     else hres services ok "No failed services ($INIT)"; fi
+    # the services the installer enabled: enabled at boot and running?
+    [[ $INIT == dinit && -r /etc/revolt-os/services.list ]] && (( rc != 2 )) || return 0
+    local s off=() down=()
+    while read -r s; do
+        [[ -n $s ]] || continue
+        [[ -e /etc/dinit.d/$s || -e /usr/lib/dinit.d/$s ]] || continue          # package removed on purpose
+        [[ -L /etc/dinit.d/boot.d/$s || -e /etc/dinit.d/boot.d/$s ]] || off+=("$s")
+        dinitctl status "$s" 2>/dev/null | grep -q 'State: STARTED' || down+=("$s")
+    done </etc/revolt-os/services.list
+    if ((${#off[@]})); then
+        hres services warn "not enabled at boot: ${off[*]}"; hfix "sudo dinitctl enable <name>   (for each)"
+        if (( H_FIX && EUID == 0 )); then
+            for s in "${off[@]}"; do dinitctl enable "$s" >/dev/null 2>&1 && hres services ok "Fixed: $s enabled"; done
+        fi
+    fi
+    if ((${#down[@]})); then
+        hres services warn "enabled but not running: ${down[*]}"; hfix "sudo dinitctl start <name>; details: dinitctl status <name>"
+        if (( H_FIX && EUID == 0 )); then
+            for s in "${down[@]}"; do dinitctl start "$s" >/dev/null 2>&1 && hres services ok "Fixed: $s started"; done
+        fi
+    fi
+    ((${#off[@]} + ${#down[@]})) || hres services ok "all services enabled by the installer are running"
 }
 
 health_system() {
@@ -1821,7 +1843,7 @@ wp_add() {
 WP_GAZE_KEYS="enabled classes idle look_at pupil poll look_away_on_password crackers kitty_socket"
 # the other sections of config.toml: written as section.key
 WP_MORE_KEYS="scared.enabled scared.idle music.enabled music.cava music.method music.source music.low music.high music.follow
-              music.threshold music.min_gap music.scared music.idle music.reach music.settle music.pupil music.hold"
+              music.bass music.threshold music.min_gap music.scared music.idle music.reach music.settle music.pupil music.hold"
 WP_KEYS="$WP_GAZE_KEYS $(echo $WP_MORE_KEYS)"
 WP_CRACKERS='["hashcat", "aircrack-ng", "airmon-ng", "airodump-ng", "aireplay-ng"]'   # wall-hunt's default
 wp_cfg() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/wall-hunt/config.toml"; }
@@ -1841,8 +1863,8 @@ wp_opt_default() {
         classes) echo '["kitty"]' ;; idle) echo 0.0 ;; look_at) echo '"cursor"' ;; crackers) echo "$WP_CRACKERS" ;;
         pupil) echo 1.0 ;; poll) echo 0.25 ;; kitty_socket) echo '"kitty-{pid}"' ;;
         scared.idle) echo 3.0 ;; music.cava) echo '"cava"' ;; music.method|music.source) echo '""' ;;
-        music.low) echo 50 ;; music.high) echo 10000 ;; music.follow) echo '"accents"' ;; music.threshold) echo 1.0 ;;
-        music.min_gap) echo 0.15 ;; music.reach) echo 0.6 ;; music.settle) echo 0.3 ;; music.pupil) echo 0.45 ;;
+        music.low) echo 50 ;; music.high) echo 10000 ;; music.follow) echo '"accents"' ;; music.threshold) echo 1.0 ;; music.bass) echo 1.0 ;;
+        music.min_gap) echo 0.05 ;; music.reach) echo 0.6 ;; music.settle) echo 0.3 ;; music.pupil) echo 0.15 ;;
         music.hold) echo 4.0 ;;
     esac
 }
@@ -1866,6 +1888,7 @@ wp_opt_set() { # key value
             case ${v,,} in true|on|yes|1) v=true ;; false|off|no|0) v=false ;; *) die "$k: true or false" ;; esac ;;
         idle|pupil|poll|scared.idle|music.hold) wp_num "$k" "$v" 0 600; v=$WP_NUM ;;
         music.threshold) wp_num "$k" "$v" 0.1 10; v=$WP_NUM ;;
+        music.bass) wp_num "$k" "$v" 0 10; v=$WP_NUM ;;
         music.min_gap) wp_num "$k" "$v" 0 5; v=$WP_NUM ;;
         music.reach|music.pupil) wp_num "$k" "$v" 0 1; v=$WP_NUM ;;
         music.settle) wp_num "$k" "$v" 0 0.9; v=$WP_NUM ;;
@@ -1939,8 +1962,8 @@ cmd_ui_status() {
         "$(wp_kitty_ok && echo true || echo false)"
     # the frightened search and the music beat (wall-hunt's [scared] / [music])
     printf '"scared":{"enabled":%s,"idle":%s},' "$(wp_opt_get scared.enabled)" "$(wp_opt_get scared.idle)"
-    printf '"music":{"enabled":%s,"follow":%s,"threshold":%s,"reach":%s,"pupil":%s,"scared":%s,"idle":%s,"cava":%s},' \
-        "$(wp_opt_get music.enabled)" "$(wp_opt_get music.follow)" "$(wp_opt_get music.threshold)" "$(wp_opt_get music.reach)" \
+    printf '"music":{"enabled":%s,"follow":%s,"bass":%s,"threshold":%s,"reach":%s,"pupil":%s,"scared":%s,"idle":%s,"cava":%s},' \
+        "$(wp_opt_get music.enabled)" "$(wp_opt_get music.follow)" "$(wp_opt_get music.bass)" "$(wp_opt_get music.threshold)" "$(wp_opt_get music.reach)" \
         "$(wp_opt_get music.pupil)" "$(wp_opt_get music.scared)" "$(wp_opt_get music.idle)" \
         "$(have "$(wp_opt_get music.cava | tr -d '"')" && echo true || echo false)"
     local ports="" p
@@ -1998,7 +2021,7 @@ Usage: revolt wpapermgr [command]          (also: revolt wallpaper, revolt wp)
                          crackers (pupils wide open while hashcat / aircrack-ng ... run: on, off or a list
                          like "hashcat john"), kitty_socket (~/.config/wall-hunt/config.toml, applied live)
                          scared.enabled, scared.idle: the eye searches around in fear while nothing has focus
-                         music.enabled, music.follow (accents|all), music.threshold, music.reach, music.pupil,
+                         music.enabled, music.follow (accents|all), music.bass, music.threshold, music.reach, music.pupil,
                          music.settle, music.hold, music.min_gap, music.low/high, music.scared/idle, music.cava,
                          music.method/source: the eye moves on the beat of the music (needs cava)
   kitty                  let the eye find the text cursor in kitty (adds kitty's remote control socket)

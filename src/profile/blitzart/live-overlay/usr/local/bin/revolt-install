@@ -304,7 +304,8 @@ detect_gpu_drivers() {
         case $v in
             0x1002) echo d1 ;;
             0x8086) echo d2 ;;
-            0x10de) echo d3 ;;
+            0x10de) local id; id=$(cat "$d/device" 2>/dev/null)
+                    ((id >= 0x1e00)) && echo d3 ;;   # older than Turing: the open modules do not drive it (nouveau: hw_detect)
         esac
     done | sort -u
 }
@@ -565,7 +566,10 @@ reading or writing the RAM directly - e.g. to take the disk key):\n
 Also turn on VT-d / AMD-Vi (IOMMU) and \"Kernel DMA Protection\" in the firmware setup.
 Rarely an old device misbehaves with a strict IOMMU - this can be turned off later
 (GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub).\n
-Enable DMA protection?" 22 88; then DMA=1; else DMA=0; fi ;;
+$( [[ -z $HW_IOMMU ]] && echo "\nNOTE: the firmware reports NO IOMMU - turn on VT-d / AMD-Vi first, else this does nothing.\n")\
+$( [[ -n $HW_IOMMU && " $LIVE_CMDLINE " == *iommu=off* ]] && echo "\nThe ISO was started with the IOMMU off; the installed system uses it anyway. If it does
+not start: GRUB -> Compatibility (the same system with the IOMMU off).\n")
+Enable DMA protection?" 26 88; then DMA=1; else DMA=0; fi ;;
             s) if DLG --title "Secure Boot" --yes-label "On" --no-label "Off" --yesno "Secure Boot with your own keys: the firmware only starts a boot loader and kernels
 signed with them, so nobody can swap GRUB for one that steals the disk passphrase.\n
 - keys created with sbctl (yours + Microsoft's, so graphics cards and Windows still start)
@@ -627,7 +631,13 @@ validate() {
     summary+="\nEncrypt:  $( ((LUKS)) && echo 'LUKS2 (root partition)' || echo no)"
     summary+="\nSwap:     $(case $SWAP_MODE in zram) echo zram ;; file) echo "swapfile ${SWAP_GB} GiB" ;; *) echo none ;; esac)"
     summary+="\nFirewall: $( ((FIREWALL)) && echo 'on (incoming blocked)' || echo off)"
-    summary+="\nDMA:      $( ((DMA)) && echo 'protected (IOMMU strict, FireWire off, Thunderbolt authorization)' || echo 'not protected')"
+    summary+="\nDMA:      $( ((DMA)) && echo 'protected (IOMMU strict, FireWire off, Thunderbolt authorization)' || { [[ -z $HW_IOMMU ]] && echo 'not possible - no IOMMU reported by the firmware' || echo 'not protected (IOMMU on)'; })"
+    summary+="\nHardware: $(IFS=,; echo "${HW_DESC[*]:-nothing special}" | sed 's/,/, /g')"
+    local hp; hp=$(hw_pkgs | tr '\n' ' ')
+    [[ -n $hp ]] && summary+="\n          + $hp"
+    ((${#HW_NODRV[@]})) && summary+="\n          NO DRIVER in the live system: $(printf '%s; ' "${HW_NODRV[@]}")"
+    summary+="\nKernel:   $(hw_cmdline)"
+    summary+="\n          GRUB > Compatibility: $(compat_cmdline)"
     summary+="\nSecureBt: $( ((SECUREBOOT)) && echo 'own keys, signed GRUB + kernels (turn it on in the firmware)' || echo 'not prepared')"
     local nx k p net_list=(); nx=$(extra_pkgs | sort -u | grep -c .) || true
     ((nx)) && summary+="\nExtra:    $nx packages ($(extra_summary))"
@@ -739,11 +749,29 @@ EOF
 
 # The live keyring: artix + archlinux, and the keyrings build-iso shipped (chaotic-aur, blackarch, the Revolt key that
 # signed the packages built for this ISO). basestrap copies it into the new system.
+# Built fresh every time: a keyring made when the ISO was built (or a half-made one) gives "signature ... is unknown
+# trust" on other computers. A wrong clock does the same (signatures "from the future"), so the clock is set first
+# when there is network, and the keyring packages are updated (packages signed by newer packagers).
+live_clock() {
+    ((NET)) || return 0
+    if have chronyd; then timeout 25 chronyd -q 'pool pool.ntp.org iburst' >/dev/null 2>&1 && info "clock set (NTP)" && return 0; fi
+    if have ntpd; then timeout 25 ntpd -qg >/dev/null 2>&1 && info "clock set (NTP)" && return 0; fi
+    warn "could not set the clock from the network ($(date '+%F %T')) - if it is wrong, signatures may fail"
+}
 live_keyrings() {
     local k ks=(artix archlinux)
     for k in chaotic blackarch revolt; do [[ -f /usr/share/pacman/keyrings/$k.gpg ]] && ks+=("$k"); done
-    pacman-key --init >/dev/null 2>&1 || true
+    live_clock
+    rm -rf /etc/pacman.d/gnupg
+    pacman-key --init >/dev/null 2>&1 || warn "pacman-key --init failed"
     pacman-key --populate "${ks[@]}" >/dev/null 2>&1 || warn "keyring populate reported problems"
+    if ((NET)); then   # newer packagers' keys (the ISO's keyring packages may be older than the repos)
+        if pacman -Sy --noconfirm --needed artix-keyring archlinux-keyring >/dev/null 2>&1; then
+            pacman-key --populate "${ks[@]}" >/dev/null 2>&1 || true
+        else
+            warn "could not update the keyring packages - the ISO's keyrings are used"
+        fi
+    fi
     info "keyrings: ${ks[*]}"
 }
 
@@ -796,13 +824,27 @@ phase_base() {
 
     write_install_conf "$PACCONF"
     # kernels on the ISO now; the others (network) after the final update, in phase_online
-    local pkgs=("${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}") k
+    local pkgs=("${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}") k p
+    if [[ -n $HW_CPU ]]; then   # only this CPU's microcode (the initramfs/GRUB load what is installed)
+        local keep=()
+        for p in "${pkgs[@]}"; do
+            [[ ($p == intel-ucode && $HW_CPU != intel) || ($p == amd-ucode && $HW_CPU != amd) ]] && continue
+            keep+=("$p")
+        done
+        pkgs=("${keep[@]}")
+    fi
     for k in "${KERNELS[@]}"; do
         if iso_all "$k" "$k-headers"; then pkgs+=("$k" "$k-headers")   # headers: DKMS needs them
         else ONLINE_PKGS+=("$k" "$k-headers"); fi
     done
     msg "Installing base system (${#pkgs[@]} packages)"
-    basestrap -C "$PACCONF" "$MNT" "${pkgs[@]}" || die "basestrap failed"
+    if ! basestrap -C "$PACCONF" "$MNT" "${pkgs[@]}" </dev/null; then
+        # mostly signatures (keyring, clock): a fresh keyring, the downloaded (not the ISO's) packages away, again
+        warn "basestrap failed - renewing the keyring and trying once more"
+        rm -f "$MNT"/var/cache/pacman/pkg/*.pkg.tar.* "$MNT"/var/cache/pacman/pkg/*.part 2>/dev/null
+        live_keyrings
+        basestrap -C "$PACCONF" "$MNT" "${pkgs[@]}" </dev/null || die "basestrap failed (log: $LOG)"
+    fi
 
     msg "Generating fstab"
     fstabgen -U "$MNT" >"$MNT/etc/fstab"
@@ -814,12 +856,15 @@ phase_base() {
     fi
 }
 
+SVC_WANTED=()
 enable_svc() {
     local s=$1
+    [[ " ${SVC_WANTED[*]} " == *" $s "* ]] || SVC_WANTED+=("$s")
     # dinit resolves boot.d entries by NAME through its service dirs, so the unit may live in /usr/lib/dinit.d
     if [[ -e $MNT/etc/dinit.d/$s || -e $MNT/usr/lib/dinit.d/$s || -e $MNT/usr/local/lib/dinit.d/$s ]]; then
         mkdir -p "$MNT/etc/dinit.d/boot.d"
-        ln -sf "../$s" "$MNT/etc/dinit.d/boot.d/$s"
+        rm -f "$MNT/etc/dinit.d/boot.d/$s"
+        ln -s "../$s" "$MNT/etc/dinit.d/boot.d/$s"
         info "enabled service: $s"
     else
         warn "service '$s' not found in /etc/dinit.d - skipped"
@@ -1347,7 +1392,7 @@ logfile = /var/log/dinit/ydotool.log
 depends-on = dbus
 smooth-recovery = true
 EOF
-    for s in bluetoothd ydotool; do enable_svc "$s"; done
+    enable_svc ydotool   # bluetoothd: only with an adapter (hw_services)
 }
 
 phase_ii_deps() { # ii's packages - built for this ISO by build-iso (quickshell, microtex, AUR deps)
@@ -1664,6 +1709,7 @@ EOF
 }
 
 phase_boot() {
+    hw_services   # every package is in by now (ISO + network)
     msg "Enabling pacman snapshots (pre/post)"
     install -Dm755 "$SHARE/revolt-snap" "$MNT/usr/local/bin/revolt-snap"
     install -Dm644 "$SHARE/00-revolt-snap-pre.hook"  "$MNT/etc/pacman.d/hooks/00-revolt-snap-pre.hook"
@@ -1675,11 +1721,16 @@ phase_boot() {
     local g="$MNT/etc/default/grub"
     sed -i -E \
         -e 's|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR="Revolt"|' \
-        -e "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3 quiet$( ((DMA)) && echo " $BA_DMA_CMDLINE")\"|" \
+        -e "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$(hw_cmdline)\"|" \
         -e 's|^#?GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|' "$g"
     grub_set() { # key value - replace (also if commented out) or append
         if grep -qE "^#?$1=" "$g"; then sed -i -E "s|^#?$1=.*|$1=$2|" "$g"; else echo "$1=$2" >>"$g"; fi
     }
+    # "Compatibility" submenu: the same kernels with safe parameters (the default above is tuned to this computer)
+    install -Dm755 "$SHARE/11_revolt_compat" "$MNT/etc/grub.d/11_revolt_compat"
+    install -d "$MNT/etc/revolt-os"
+    printf '# kernel parameters of GRUB > Compatibility (then: sudo grub-mkconfig -o /boot/grub/grub.cfg)\nCOMPAT_CMDLINE="%s"\n' \
+        "$(compat_cmdline)" >"$MNT/etc/revolt-os/compat.conf"
     grub_set GRUB_TIMEOUT -1          # menu stays until a choice is made
     grub_set GRUB_TIMEOUT_STYLE menu  # always show the menu
     grep -q '^GRUB_DISTRIBUTOR=' "$g" || echo 'GRUB_DISTRIBUTOR="Revolt"' >>"$g"
@@ -1775,7 +1826,7 @@ do_install() {
     local -a plan=("phase_disk|Disk" "phase_base|Base system" "phase_configure|Configuring the system"
                    "phase_security|Swap, firewall, DMA protection" "phase_repos|Repositories (chaotic-aur, blackarch)")
     ((GUI)) && plan+=("phase_gui|Graphical stack" "phase_ii_deps|illogical-impulse packages")
-    plan+=("phase_extra|Additional packages (from the ISO)" "phase_upgrade|Update to the newest packages"
+    plan+=("phase_hw|Hardware support" "phase_extra|Additional packages (from the ISO)" "phase_upgrade|Update to the newest packages"
            "phase_online|Packages from the network")
     ((GUI)) && plan+=("phase_ii|illogical-impulse" "phase_hyprpm|Hyprland plugins")
     plan+=("phase_boot|Bootloader and snapshots")
@@ -1787,12 +1838,38 @@ do_install() {
         [[ $fn == phase_boot ]] && tpac_done   # the ISO's repo is not needed (nor wanted) in the new system any more
         "$fn"
     done
+    services_verify
     # revolt guard: what the installation made is the baseline of the watched files
     [[ -x $MNT/usr/local/bin/revolt-guard ]] && { ach /usr/local/bin/revolt-guard baseline installation >/dev/null 2>&1 || warn "revolt guard: no baseline yet (it makes one at the first start)"; }
     sync
     cp "$LOG" "$MNT/var/log/revolt-install.log" 2>/dev/null || true
     echo
     ok "Installation finished in $(( (SECONDS - t0) / 60 )) min - $(ba_warn_count) warning(s)"
+}
+
+# Last step: every service the installation enabled is checked once more (a later package update or an upgrade of
+# dinit-rc can drop or break a boot.d link), links are made again, boot.d entries whose service does not exist are
+# reported, and the list is kept in /etc/revolt-os/services.list - `revolt doctor` checks that they run.
+services_verify() {
+    local s d found svbad=0
+    for s in "${SVC_WANTED[@]}"; do
+        [[ -L $MNT/etc/dinit.d/boot.d/$s || -e $MNT/etc/dinit.d/boot.d/$s ]] || { warn "service $s was not enabled any more - enabling again"; enable_svc "$s"; }
+    done
+    for d in "$MNT"/etc/dinit.d/boot.d/*; do
+        [[ -e $d || -L $d ]] || continue
+        s=${d##*/}; found=0
+        [[ -e $MNT/etc/dinit.d/$s || -e $MNT/usr/lib/dinit.d/$s || -e $MNT/usr/local/lib/dinit.d/$s ]] && found=1
+        ((found)) || { warn "boot.d/$s: no such service - it would stop the services after it; removed"; rm -f "$d"; svbad=1; }
+    done
+    install -d "$MNT/etc/revolt-os"
+    printf '%s\n' "${SVC_WANTED[@]}" >"$MNT/etc/revolt-os/services.list"
+    if [[ -x $MNT/usr/bin/dinitcheck ]]; then
+        local out
+        out=$(chroot "$MNT" dinitcheck -d /etc/dinit.d boot 2>&1) || svbad=1
+        printf '%s\n' "$out" >>"$LOG"
+        grep -qiE 'error|not found|unable' <<<"$out" && { warn "dinitcheck reported problems (see $LOG)"; svbad=1; }
+    fi
+    ((svbad)) || info "services enabled at boot: ${SVC_WANTED[*]}"
 }
 
 # ---------------------------------------------------------------- UEFI boot entries
@@ -1874,6 +1951,156 @@ The new Revolt entry is created right after this step. Windows and other systems
     return 0
 }
 
+# The live ISO is made to start anywhere (compatibility entries, parameters typed at the boot menu); the installed
+# system is made for THIS computer: what the live system needed is NOT copied to it. It uses the hardware that is
+# there (the IOMMU if the firmware reports one - even if the ISO was started with it off -, the CPU's microcode
+# only, the GPU drivers found) and gets a GRUB submenu "Compatibility" with the safe parameters + whatever this
+# computer needed for the ISO, for the day the tuned default does not start.
+LIVE_CMDLINE=""     # workaround parameters the live system was started with (only for the compatibility entries)
+HW_IOMMU=""         # intel | amd | "" (from the ACPI tables DMAR / IVRS - present even when booted with iommu=off)
+HW_CPU=""           # intel | amd | ""
+live_hw_params() {
+    local t out=()
+    for t in $(</proc/cmdline); do
+        case $t in
+            nomodeset|noapic|nolapic|irqpoll|nosmt|noacpi|acpi=*|acpi_osi=*|acpi_backlight=*|pci=*|pcie_aspm=*|\
+            intel_iommu=*|amd_iommu=*|iommu=*|iommu.*=*|i915.*=*|xe.*=*|amdgpu.*=*|radeon.*=*|nouveau.*=*|nvidia-drm.*=*|\
+            nvme_core.*=*|mem_sleep_default=*|modprobe.blacklist=*|module_blacklist=*|video=*|ibt=*|tsc=*|clocksource=*|\
+            processor.max_cstate=*|intel_idle.max_cstate=*|snd_hda_intel.*=*|psmouse.*=*|i8042.*=*)
+                out+=("$t") ;;
+        esac
+    done
+    LIVE_CMDLINE=${out[*]}
+    [[ -e /sys/firmware/acpi/tables/DMAR ]] && HW_IOMMU=intel
+    [[ -e /sys/firmware/acpi/tables/IVRS ]] && HW_IOMMU=amd
+    case $(awk -F': ' '/^vendor_id/{print $2; exit}' /proc/cpuinfo 2>/dev/null) in
+        GenuineIntel) HW_CPU=intel ;; AuthenticAMD) HW_CPU=amd ;;
+    esac
+    hw_detect
+    [[ -n $HW_IOMMU ]] || DMA=0   # nothing to enforce it with (no IOMMU, or VT-d / AMD-Vi off in the firmware)
+    info "hardware: CPU ${HW_CPU:-?}, IOMMU ${HW_IOMMU:-none}${LIVE_CMDLINE:+; the ISO was started with: $LIVE_CMDLINE (compatibility entries only)}"
+}
+# kernel parameters of the installed system's default entry: tuned to the hardware
+hw_cmdline() {
+    local c="loglevel=3 quiet"
+    if ((DMA)); then c+=" $BA_DMA_CMDLINE"
+    elif [[ $HW_IOMMU == intel ]]; then c+=" intel_iommu=on"   # AMD's is on by itself when present
+    fi
+    # NVIDIA (open modules picked): KMS for Wayland/Hyprland, and its framebuffer console
+    if ((HW_NVIDIA)) && extra_pkgs | grep -q '^nvidia-open'; then c+=" nvidia-drm.modeset=1 nvidia-drm.fbdev=1"; fi
+    printf '%s' "$c"
+}
+# ---- what this computer has, and what it needs (packages, services, kernel parameters). Read from /sys + /proc of
+# the live system; anything not recognised just gets the generic support (linux-firmware, Mesa, ...), and devices
+# the live kernel found no driver for are listed in the summary and the log.
+HW_KEYS=()        # keys of BA_HW_CHOICES to install
+HW_SVCS=()        # their services
+HW_DESC=()        # for the summary
+HW_NVIDIA=0       # an NVIDIA GPU the open modules drive (Turing+)
+HW_NODRV=()       # PCI devices without a driver in the live system
+HW_SYS=${HW_SYS:-}  # root of /sys and /proc (tests only)
+hw_detect() {
+    local d c v id drv f laptop=0 virt="" dmi
+    # laptop: a battery, or the chassis type (8-10 portable/laptop/notebook, 14 sub-notebook, 30-32 tablet/convertible/detachable)
+    compgen -G "$HW_SYS"'/sys/class/power_supply/BAT*' >/dev/null && laptop=1
+    case $(cat "$HW_SYS"/sys/class/dmi/id/chassis_type 2>/dev/null) in 8|9|10|14|30|31|32) laptop=1 ;; esac
+    dmi="$(cat "$HW_SYS"/sys/class/dmi/id/sys_vendor "$HW_SYS"/sys/class/dmi/id/product_name 2>/dev/null | tr '\n' ' ')"
+    case $dmi in
+        *QEMU*|*KVM*|*"Standard PC"*) virt=qemu ;;
+        *VirtualBox*|*innotek*) virt=vbox ;;
+        *VMware*) virt=vmware ;;
+    esac
+    grep -q '^flags.* hypervisor' "$HW_SYS"/proc/cpuinfo 2>/dev/null && [[ -z $virt ]] && virt=other
+    if [[ -n $virt ]]; then
+        HW_DESC+=("virtual machine ($virt)")
+        case $virt in
+            qemu) HW_KEYS+=(vm-qemu); HW_SVCS+=(qemu-ga spice-vdagentd) ;;
+            vbox) HW_KEYS+=(vm-vbox); HW_SVCS+=(vboxservice) ;;
+            vmware) HW_KEYS+=(vm-vmware); HW_SVCS+=(vmtoolsd) ;;
+        esac
+    else
+        HW_KEYS+=(smart fwupd)   # disk health, firmware updates (LVFS) - only on real hardware
+    fi
+    if ((laptop)); then
+        HW_DESC+=("laptop"); HW_KEYS+=(laptop); HW_SVCS+=(power-profiles-daemon)
+        [[ $HW_CPU == intel && -z $virt ]] && { HW_KEYS+=(intel-laptop); HW_SVCS+=(thermald); }
+    fi
+    # PCI: GPUs, Wi-Fi, audio; and what has no driver
+    for d in "$HW_SYS"/sys/bus/pci/devices/*; do
+        [[ -r $d/class ]] || continue
+        c=$(<"$d/class"); v=$(<"$d/vendor"); id=$(<"$d/device")
+        drv=""; [[ -L $d/driver ]] && drv=$(basename "$(readlink "$d/driver")")
+        case $c in
+            0x03*)
+                case $v in
+                    0x10de) if ((id >= 0x1e00)); then HW_NVIDIA=1; HW_DESC+=("NVIDIA GPU (open modules)")
+                            else HW_KEYS+=(nouveau); HW_DESC+=("NVIDIA GPU older than Turing (nouveau, Mesa)"); fi ;;
+                    0x8086) HW_DESC+=("Intel GPU")
+                            # before Broadwell (Gen8) VA-API needs the old i965 driver
+                            [[ $drv == i915 ]] && ((id < 0x1600)) && HW_KEYS+=(intel-legacy-va) ;;
+                    0x1002) HW_DESC+=("AMD GPU") ;;
+                esac ;;
+            0x0280*)   # Wi-Fi
+                [[ $v == 0x14e4 && ( -z $drv || $drv == wl ) ]] && { HW_KEYS+=(broadcom-wl); HW_DESC+=("Broadcom Wi-Fi (wl)"); } ;;
+            0x0401*|0x0403*)
+                [[ $v == 0x8086 && $drv == sof-* || $drv == snd_sof* ]] && { HW_KEYS+=(sof); HW_DESC+=("Intel SOF audio"); } ;;
+        esac
+        # no driver: bridges, host controllers etc. without one are normal; report the classes a user would miss
+        if [[ -z $drv ]]; then
+            case $c in 0x02*|0x03*|0x04*|0x0c03*|0x0108*|0x0106*|0x0d*)
+                f=$(lspci -s "${d##*/}" 2>/dev/null | cut -d' ' -f2-)
+                HW_NODRV+=("${f:-${d##*/} [${v#0x}:${id#0x}]}") ;;
+            esac
+        fi
+    done
+    lsmod 2>/dev/null | grep -q '^snd_sof' && [[ " ${HW_KEYS[*]} " != *" sof "* ]] && { HW_KEYS+=(sof); HW_DESC+=("Intel SOF audio"); }
+    # Bluetooth adapter (USB or built in)
+    if compgen -G "$HW_SYS"'/sys/class/bluetooth/hci*' >/dev/null; then HW_KEYS+=(bluetooth); HW_SVCS+=(bluetoothd); HW_DESC+=("Bluetooth"); fi
+    # fingerprint reader: libfprint's common USB vendors (Synaptics, Goodix, Validity, Elan, FPC, Upek)
+    for f in "$HW_SYS"/sys/bus/usb/devices/*/idVendor; do
+        [[ -r $f ]] || continue
+        case $(<"$f") in 06cb|27c6|138a|04f3|10a5|147e)
+            # Synaptics/Elan also make touchpads: count it only if the device says it is a fingerprint reader
+            grep -qi 'finger\|fpc\|goodix\|validity\|fprint' "${f%/*}/product" 2>/dev/null || [[ $(<"$f") == 27c6 || $(<"$f") == 138a ]] || continue
+            HW_KEYS+=(fingerprint); HW_DESC+=("fingerprint reader (fprintd)"); break ;;
+        esac
+    done
+    [[ -d "$HW_SYS"/sys/bus/thunderbolt/devices/domain0 ]] && HW_DESC+=("Thunderbolt/USB4")
+    ((${#HW_NODRV[@]})) && warn "no driver in the live system for: $(printf '%s; ' "${HW_NODRV[@]}")"
+    info "hardware: ${HW_DESC[*]:-nothing special}"
+}
+hw_pkgs() { local k; for k in "${HW_KEYS[@]}"; do ba_hw_pkgs "$k"; done | awk 'NF && !s[$0]++'; }
+# after all packages are in: the services of the hardware found (only those whose package got installed)
+hw_services() {
+    local s
+    for s in "${HW_SVCS[@]}"; do
+        [[ -e $MNT/etc/dinit.d/$s || -e $MNT/usr/lib/dinit.d/$s ]] && enable_svc "$s"
+    done
+    return 0
+}
+phase_hw() {
+    local -a iso=() p
+    mapfile -t p < <(hw_pkgs)
+    ((${#p[@]})) || { info "no extra hardware support needed"; return 0; }
+    local x
+    for x in "${p[@]}"; do
+        if [[ $SKIP_PKGS == *" $x "* ]]; then info "skipped (not on the ISO, offline): $x"
+        elif iso_pkg "$x"; then iso+=("$x")
+        else ONLINE_PKGS+=("$x"); fi
+    done
+    ((${#iso[@]})) && tpac_each "${iso[@]}"
+    return 0
+}
+
+compat_cmdline() { # safe parameters + what this computer needed for the ISO, without duplicates
+    local t out=() cseen=" "
+    for t in nomodeset intel_iommu=off amd_iommu=off iommu=off $LIVE_CMDLINE; do
+        [[ $cseen == *" $t "* ]] && continue
+        cseen+="$t "; out+=("$t")
+    done
+    printf '%s' "${out[*]}"
+}
+
 # ---------------------------------------------------------------- main
 case "${1:-}" in
     -h|--help) echo "Usage: revolt-install   (interactive installer for Revolt)"; exit 0 ;;
@@ -1882,6 +2109,7 @@ esac
 
 preflight
 : >"$BA_WARN_LOG"
+live_hw_params
 net_check
 mapfile -t EXTRA_SEL < <(detect_gpu_drivers)   # graphics drivers for the GPUs found: pre-ticked in "Additional packages"
 welcome

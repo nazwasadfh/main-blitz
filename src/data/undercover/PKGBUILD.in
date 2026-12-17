@@ -8,7 +8,7 @@ arch=('any')
 url='https://github.com/nazwasadfh/undercover'
 license=('MIT')
 depends=('bash' 'hyprland' 'quickshell' 'jq' 'procps-ng' 'util-linux' 'coreutils' 'gawk' 'xdg-utils')
-makedepends=('librsvg' 'python' 'git' 'make')
+makedepends=('librsvg' 'python' 'git' 'make' 'patch')   # patch: undercover's fixes on MacShell (patches/macshell)
 optdepends=(
 	'hyprland-plugins: hyprbars for Windows title bars (install it with hyprpm)'
 	'pavucontrol: opens from the volume flyout'

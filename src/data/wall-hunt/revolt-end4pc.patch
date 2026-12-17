@@ -1269,10 +1269,10 @@ index f3c3462..0c42a62 100644
      }
  }
 diff --git a/modules/ii/settings/DashboardSettingsCatalog.qml b/modules/ii/settings/DashboardSettingsCatalog.qml
-index 7a7e1aa..d6f6436 100644
+index 7a7e1aa..7ee8ca2 100644
 --- a/modules/ii/settings/DashboardSettingsCatalog.qml
 +++ b/modules/ii/settings/DashboardSettingsCatalog.qml
-@@ -110,6 +110,22 @@ QtObject {
+@@ -110,6 +110,23 @@ QtObject {
      })
  
      readonly property var custom: ({
@@ -1290,12 +1290,13 @@ index 7a7e1aa..d6f6436 100644
 +        "revolt:Music follow": { type: "select", get: () => RevoltSystem.music.follow ?? "accents", set: v => RevoltSystem.run(["wpapermgr", "option", "music.follow", v]), options: [{ displayName: Translation.tr("Accents"), icon: "music_note", value: "accents" }, { displayName: Translation.tr("Every hit"), icon: "graphic_eq", value: "all" }] },
 +        "revolt:Music threshold": { type: "select", get: () => Number(RevoltSystem.music.threshold ?? 1), set: v => RevoltSystem.run(["wpapermgr", "option", "music.threshold", v]), options: [{ displayName: Translation.tr("Soft hits too"), icon: "volume_down", value: 0.7 }, { displayName: Translation.tr("Normal"), icon: "volume_up", value: 1 }, { displayName: Translation.tr("Strongest only"), icon: "campaign", value: 1.6 }] },
 +        "revolt:Music reach": { type: "select", get: () => Number(RevoltSystem.music.reach ?? 0.6), set: v => RevoltSystem.run(["wpapermgr", "option", "music.reach", v]), options: [{ displayName: Translation.tr("Near"), icon: "zoom_in_map", value: 0.4 }, { displayName: Translation.tr("Medium"), icon: "open_with", value: 0.6 }, { displayName: Translation.tr("Far"), icon: "zoom_out_map", value: 0.85 }] },
-+        "revolt:Music pupil": { type: "select", get: () => Number(RevoltSystem.music.pupil ?? 0.45), set: v => RevoltSystem.run(["wpapermgr", "option", "music.pupil", v]), options: [{ displayName: Translation.tr("Off"), icon: "block", value: 0 }, { displayName: Translation.tr("Small"), icon: "radio_button_unchecked", value: 0.25 }, { displayName: Translation.tr("Normal"), icon: "adjust", value: 0.45 }, { displayName: Translation.tr("Big"), icon: "radio_button_checked", value: 0.8 }] },
++        "revolt:Music pupil": { type: "select", get: () => Number(RevoltSystem.music.pupil ?? 0.15), set: v => RevoltSystem.run(["wpapermgr", "option", "music.pupil", v]), options: [{ displayName: Translation.tr("Off"), icon: "block", value: 0 }, { displayName: Translation.tr("Small"), icon: "radio_button_unchecked", value: 0.08 }, { displayName: Translation.tr("Normal"), icon: "adjust", value: 0.15 }, { displayName: Translation.tr("Big"), icon: "radio_button_checked", value: 0.45 }] },
++        "revolt:Music bass": { type: "select", get: () => Number(RevoltSystem.music.bass ?? 1), set: v => RevoltSystem.run(["wpapermgr", "option", "music.bass", v]), options: [{ displayName: Translation.tr("Off"), icon: "block", value: 0 }, { displayName: Translation.tr("Big jumps"), icon: "volume_down", value: 0.5 }, { displayName: Translation.tr("Normal"), icon: "speaker", value: 1 }, { displayName: Translation.tr("Soft notes too"), icon: "volume_up", value: 1.6 }] },
 +        "revolt:Gaze pupil": { type: "select", get: () => Number(RevoltSystem.gaze.pupil ?? 1), set: v => RevoltSystem.run(["wpapermgr", "option", "pupil", v]), options: [{ displayName: Translation.tr("Same"), icon: "radio_button_unchecked", value: 0 }, { displayName: Translation.tr("Wider"), icon: "adjust", value: 1 }, { displayName: Translation.tr("Very wide"), icon: "radio_button_checked", value: 2 }] },
          "bar:Claude Code": { type: "switch", get: () => Config.options.bar.aiUsage.claudeEnabled, set: v => { Config.options.bar.aiUsage.claudeEnabled = v; } },
          "bar:Codex": { type: "switch", get: () => Config.options.bar.aiUsage.codexEnabled, set: v => { Config.options.bar.aiUsage.codexEnabled = v; } },
          "bar:Bar style": { type: "select", get: () => Config.options.bar.cornerStyle, set: v => { Config.options.bar.cornerStyle = v; }, options: [{ displayName: Translation.tr("Hug"), icon: "line_curve", value: 0 }, { displayName: Translation.tr("Split Hug"), icon: "splitscreen", value: 6 }, { displayName: Translation.tr("Float"), icon: "view_day", value: 1 }, { displayName: Translation.tr("Islands"), icon: "crop_3_2", value: 2 }, { displayName: Translation.tr("M3"), icon: "interests", value: 3 }, { displayName: Translation.tr("M3 Hug"), icon: "category", value: 4 }, { displayName: Translation.tr("Panel"), icon: "toolbar", value: 5 }] },
-@@ -224,6 +240,58 @@ QtObject {
+@@ -224,6 +241,59 @@ QtObject {
      })
  
      readonly property var sections: [
@@ -1339,6 +1340,7 @@ index 7a7e1aa..d6f6436 100644
 +                { type: "toggle", key: "revolt:Music", title: Translation.tr("Move to the music (cava)"), icon: "music_note", kw: "revolt eye music beat cava rhythm bass kick snare dance" },
 +                { type: "select", key: "revolt:Music follow", title: Translation.tr("Moves on"), icon: "graphic_eq", kw: "revolt eye music beat follow accents all hits" },
 +                { type: "select", key: "revolt:Music threshold", title: Translation.tr("Hits that count"), icon: "volume_up", kw: "revolt eye music beat threshold strength" },
++                { type: "select", key: "revolt:Music bass", title: Translation.tr("Bass on its own"), icon: "speaker", kw: "revolt eye music beat bass low notes kick 50 190 hz" },
 +                { type: "select", key: "revolt:Music reach", title: Translation.tr("How far it is thrown"), icon: "open_with", kw: "revolt eye music beat reach far" },
 +                { type: "select", key: "revolt:Music pupil", title: Translation.tr("Pupil kick"), icon: "adjust", kw: "revolt eye music beat pupil kick" }
 +            ]

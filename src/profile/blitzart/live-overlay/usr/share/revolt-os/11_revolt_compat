@@ -1,0 +1,19 @@
+#! /bin/sh
+# Revolt: a "Compatibility" submenu - the same kernels with safe kernel parameters, for the day the hardware-tuned
+# default does not start (new kernel, firmware update, a GPU or IOMMU quirk). Parameters: /etc/revolt-os/compat.conf
+# (COMPAT_CMDLINE=...). Installed as /etc/grub.d/11_revolt_compat by revolt-install.
+set -e
+
+COMPAT_CMDLINE="nomodeset intel_iommu=off amd_iommu=off iommu=off"
+# shellcheck source=/dev/null
+[ -r /etc/revolt-os/compat.conf ] && . /etc/revolt-os/compat.conf
+[ -x /etc/grub.d/10_linux ] || exit 0
+
+out=$(GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 $COMPAT_CMDLINE" GRUB_DISABLE_SUBMENU=true GRUB_DISABLE_RECOVERY=true \
+      /etc/grub.d/10_linux 2>/dev/null) || exit 0
+printf '%s\n' "$out" | grep -q '^[[:space:]]*menuentry ' || exit 0
+
+echo "submenu 'Compatibility (safe graphics, IOMMU off)' \$menuentry_id_option 'revolt-compat' {"
+printf '%s\n' "$out" | sed -e "s/^\([[:space:]]*menuentry '[^']*\)'/\1 - compatibility'/" \
+                           -e "s/'gnulinux-/'revolt-compat-gnulinux-/g"
+echo "}"

@@ -141,6 +141,25 @@ BA_LIB_DIR=$(dirname "${BASH_SOURCE[0]}")
 
 ba_kernel_pkgs() { local k; for k in "${BA_KERNELS[@]}"; do printf '%s\n' "$k" "$k-headers"; done; }
 
+# Hardware support: revolt-install installs (and enables) only what the computer has - see hw_detect there.
+# "key|packages" (comma separated); all cached in the ISO, so an offline install gets them too.
+BA_HW_CHOICES=(
+    "laptop|power-profiles-daemon,power-profiles-daemon-dinit"
+    "intel-laptop|thermald,thermald-dinit"
+    "bluetooth|bluez,bluez-utils,bluez-dinit"
+    "sof|sof-firmware,alsa-ucm-conf"
+    "fingerprint|fprintd"
+    "broadcom-wl|broadcom-wl-dkms"
+    "nouveau|mesa,lib32-mesa,vulkan-nouveau,vulkan-icd-loader"
+    "intel-legacy-va|libva-intel-driver"
+    "vm-qemu|qemu-guest-agent,qemu-guest-agent-dinit,spice-vdagent"
+    "vm-vbox|virtualbox-guest-utils"
+    "vm-vmware|open-vm-tools"
+    "smart|smartmontools"
+    "fwupd|fwupd"
+)
+ba_hw_pkgs() { local k=$1 e; for e in "${BA_HW_CHOICES[@]}"; do [[ ${e%%|*} == "$k" ]] && tr ',' '\n' <<<"${e#*|}"; done; return 0; }
+
 # the essential part of the offline repo (build-iso fails if one of these does not exist)
 ba_core_offline_pkgs() {
     printf '%s\n' "${BA_BASE_PKGS[@]}" "${BA_TOOLS_PKGS[@]}" "${BA_GUI_PKGS[@]}" "${BA_II_PKGS[@]}" "${BA_II_FAILED_DEPS[@]}" \
@@ -151,6 +170,7 @@ ba_core_offline_pkgs() {
 ba_optional_offline_pkgs() {
     ba_choice_pkgs "${BA_DRIVER_CHOICES[@]}" "${BA_EXTRA_CHOICES[@]}"
     echo nvidia-open; echo nvidia-open-lts   # the prebuilt modules the installer uses instead of nvidia-open-dkms
+    local e; for e in "${BA_HW_CHOICES[@]}"; do tr ',' '\n' <<<"${e#*|}"; done
 }
 # everything that goes into the offline repo (dependencies are resolved by build-iso)
 ba_all_offline_pkgs() { ba_core_offline_pkgs; ba_optional_offline_pkgs; }

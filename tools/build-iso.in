@@ -50,8 +50,8 @@ PIN_OMZ="799f9a8a8ae16e2b6a46dd3e9a9bd657bf614825"
 PIN_II="21733c3ca7f4edc20faafedea844dc96002c6f7f"
 PIN_E4="a28f6f7035e785fc61eee6cc004f8508779a9776"
 PIN_LAZYVIM="803bc181d7c0d6d5eeba9274d9be49b287294d99"
-PIN_WALLHUNT="2eb4c27c3ec973647f29edfe028085aac71b0edd"   # src/data/wall-hunt/revolt-end4pc.patch is made for it
-PIN_UNDERCOVER="c549ae228f72d554e4fb422fbe0d4c988713e228"   # revolt undercover (+ src/data/undercover/wallpapers: not in its repository)
+PIN_WALLHUNT="8f46ca5239f3f354b3c63433cf5db197bfa085c1"   # src/data/wall-hunt/revolt-end4pc.patch is made for it
+PIN_UNDERCOVER="0be86c59fb03a51cf47c39c99fd17c7b5b192b92"   # revolt undercover (+ src/data/undercover/wallpapers: not in its repository)
 PIN_GFONTS="5026800714d07231937d92eb4cceabf06e05d74e"   # github.com/google/fonts (OFL fonts: Patrick Hand, Google Sans Flex)
 PIN_GF_PATRICK_SHA256="0f173b3e6cb6d1af25babf7f0057c5ac4ee11f9992b0469bb817e967ef4ad0fc"
 PIN_GF_PATRICK_OFL_SHA256="377f4f9c19e935228552478eb68cc2ed82910988a60ba60e2ac73b09f32d02d1"
@@ -1111,6 +1111,23 @@ rebrand_boot_menu() { # <iso_root>
         info "boot menu theme: $(basename "$t") -> Revolt"
     done
     info "boot menu texts: $n file(s) rebranded"
+    # 3) for computers that do not start the ISO as it is: the first live entry twice more, with kernel parameters
+    #    (the installer keeps whatever was used for the installed system)
+    for f in "$grub"/kernels.cfg "$grub"/grub.cfg; do
+        [[ -f $f ]] && grep -q '^[[:space:]]*linux[[:space:]]' "$f" || continue
+        perl -0pi -e '
+            if (!/revolt: compatibility/ && /^(menuentry\b[^\n]*\{\n(?:(?!^\}).*\n)*?^\}\n)/m) {
+                my $e = $1; my $add = "";
+                for (["safe graphics", "nomodeset"], ["compatibility: safe graphics, IOMMU off", "nomodeset intel_iommu=off amd_iommu=off iommu=off"]) {
+                    my ($title, $p) = @$_; my $c = $e;
+                    $c =~ s/^(menuentry\s+")([^"]*)"/$1$2 ($title)"/m;
+                    $c =~ s/^(\s*linux\s+.*)$/$1 $p/m;
+                    $add .= $c;
+                }
+                s/\Q$e\E/$e# revolt: compatibility entries\n$add/;
+            }' "$f"
+        grep -q 'revolt: compatibility' "$f" && { info "boot menu: + safe graphics / compatibility entries"; break; }
+    done
     return 0
 }
 
